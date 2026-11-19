@@ -352,9 +352,18 @@ def drop_phantom_clef_changes(result_path: Path) -> int:
     def value(el) -> str:
         return "".join(f"{c.tag}={c.text}" for c in el)
 
+    # A clef belongs to one staff of a grand staff (its `number`): the
+    # lower staff's treble clef is not a repeat of the upper staff's.
     def changes(measure, tag):
-        return [(attrs, attrs.find(tag)) for attrs in measure.findall("attributes")
-                if attrs.find(tag) is not None]
+        return [(attrs, el) for attrs in measure.findall("attributes")
+                for el in attrs.findall(tag)]
+
+    def staff_of(el):
+        return el.get("number")
+
+    def sounds_on(note, staff) -> bool:
+        return note.find("rest") is None and (
+            staff is None or (note.findtext("staff") or "1").strip() == staff)
 
     def tidy(measure):
         for attrs in list(measure.findall("attributes")):
@@ -372,11 +381,12 @@ def drop_phantom_clef_changes(result_path: Path) -> int:
                 if i == 0 or not silent[i]:
                     continue
                 for attrs, change in changes(measure, tag):
+                    staff = staff_of(change)
                     governs = False
                     for later in measures[i + 1:]:
-                        if changes(later, tag):
+                        if any(staff_of(c) == staff for _, c in changes(later, tag)):
                             break
-                        if any(n.find("rest") is None for n in later.findall("note")):
+                        if any(sounds_on(n, staff) for n in later.findall("note")):
                             governs = True
                             break
                     if not governs:
@@ -386,14 +396,15 @@ def drop_phantom_clef_changes(result_path: Path) -> int:
 
         # 2. a declaration of what is already in force
         for tag in ("clef", "key"):
-            current = None
+            current: dict = {}
             for i, measure in enumerate(measures):
                 for attrs, change in changes(measure, tag):
-                    if i > 0 and value(change) == current:
+                    staff = staff_of(change)
+                    if i > 0 and value(change) == current.get(staff):
                         attrs.remove(change)
                         removed += 1
                     else:
-                        current = value(change)
+                        current[staff] = value(change)
                 tidy(measure)
 
         # 3. a hold inside silence
