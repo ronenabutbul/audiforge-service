@@ -712,6 +712,13 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path) -> Non
                          default=None)
     if road_map is not None:
         steps.note("road_map", road_map, f"{road_map} road-map marks placed")
+    # text that is other notation: metronome marks, boxed bar numbers,
+    # bar numbers (app/page_words.py)
+    from app import page_words
+    for label, step in (("metronome marks", page_words.place_metronomes),
+                        ("boxed bar numbers", page_words.place_boxed_numbers),
+                        ("page words", page_words.tidy_words)):
+        steps.note(label, steps.run(label, step, omr, result, hbars, default=0))
     # MuseScore draws a sign that is only a direction as small text; one on
     # the bar's left barline it draws full size
     steps.run("segno/coda on barlines", structure_marks.segno_coda_on_barlines, result,
@@ -722,6 +729,8 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path) -> Non
     from app import lead_chords
     chords = steps.run("chord names", lead_chords.place, omr, result, hbars, default=0)
     steps.note("chord_names", chords, f"{chords} chord names placed from the page")
+    steps.note("fine on chord names", steps.run("Fine on chord names",
+               page_words.drop_fine_on_chord_names, omr, result, hbars, default=0))
     # homr writes marks with no position and Audiveris reads letters as
     # dynamics: each fermata, dynamic and same-length meter change in the
     # score must be printed on its bar of the page.
@@ -734,6 +743,9 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path) -> Non
         steps.note(f"{label}_check", [kept, removed],
                    f"{label} check: {kept} printed, {removed} not on the page"
                    if removed else None)
+    for label, step in (("fermata placement", page_ink.place_fermatas),
+                        ("pedal marks", page_ink.place_pedals)):
+        steps.note(label, steps.run(label, step, omr, result, hbars, default=0))
     # a booklet: pages that each start a tune of their own
     from app import tunes
     count = steps.run("tune detection", tunes.mark, omr, result, hbars, default=1)

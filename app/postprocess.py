@@ -1015,10 +1015,14 @@ def tidy_credits(tree) -> int:
             if parts:
                 set_text(credit, text)
         k = _credit_key(text)
+        # The title fix_titles places (centred, title size) was read by a
+        # vote of several reads: a short one ("Mein!") is no junk.
+        voted_title = any(w.get("justify") == "center" and w.get("font-size") == "22"
+                          for w in credit.findall("credit-words"))
         # The work title is drawn from <work-title>; a credit that only
         # repeats it (the same line in capitals) would show twice.
-        if not text or _credit_junk(text) or k in later_pages or is_part_name(k) \
-                or (title_key and k == title_key):
+        if not text or (_credit_junk(text) and not voted_title) or k in later_pages \
+                or is_part_name(k) or (title_key and k == title_key):
             root.remove(credit)
             removed += 1
             continue

@@ -41,6 +41,16 @@ FERMATA_ARCH_H = (0.6, 2.2)
 FERMATA_ARCH_FILL_MAX = 0.5
 FERMATA_DOT = (0.2, 0.8)
 FERMATA_BAND_IL = 6.0
+# An arch is wider than tall; a handwritten-style font draws it nearly
+# round (Shem Tov Levi: 2.4 x 1.9 il, 1.27 to 1), engraved ones flatter.
+FERMATA_ARCH_RATIO = 1.15
+# and at least this tall for its width: a slur over or under a group of
+# notes, with a staccato dot under its middle, is flat (Beethoven Op18-1
+# viola: 3.4 x 0.9 il, 3.9 to 1; printed fermatas measured 1.3 to 1.8).
+FERMATA_ARCH_FLAT = 2.2
+# Between two staves of a system a fermata over the lower staff stands
+# within this many interlines of its top line.
+FERMATA_INNER_BAND_IL = 4.0
 # Letters of one word sit closer than this (interlines, edge to edge);
 # a dynamic stands at least this far from the next glyph. Measured: "F#"
 # 0.15 il, "Fine" 0.1 il, Hebrew text 0.2-0.3 il, "f  sf" 1.1 il.
@@ -213,7 +223,8 @@ def _components(ink, x0: int, y0: int, x1: int, y1: int):
 def _is_arch(c, il: float, inverted: bool) -> bool:
     x, y, w, h, area, mask = c
     if not (FERMATA_ARCH_W[0] * il <= w <= FERMATA_ARCH_W[1] * il
-            and FERMATA_ARCH_H[0] * il <= h <= FERMATA_ARCH_H[1] * il and w >= 1.3 * h):
+            and FERMATA_ARCH_H[0] * il <= h <= FERMATA_ARCH_H[1] * il
+            and FERMATA_ARCH_RATIO * h <= w <= FERMATA_ARCH_FLAT * h):
         return False
     if area > FERMATA_ARCH_FILL_MAX * w * h:
         return False
@@ -248,7 +259,12 @@ def _has_dot(comps, arch, il: float, inverted: bool) -> bool:
 
 
 def fermatas_in(sheets: _Sheets, bar: dict) -> int:
-    """Printed fermatas over or under one bar of the page."""
+    """Printed fermatas over or under one bar of the page, on any of its
+    staves (`fermata_xs`); a bar whose staves cannot be told is read in
+    the bands over and under the whole system."""
+    staves = fermata_xs(sheets, bar, margin_il=1.0)
+    if staves is not None:
+        return sum(len(xs) for xs in staves.values())
     root, ink = sheets.get(bar["sheet_name"])
     il = bar["interline"]
     x0, x1 = int(bar["x0"] - il), int(bar["x1"] + il)
@@ -531,3 +547,303 @@ def check_time_changes(omr_path: Path, result_path: Path, hbars: list[dict]) -> 
     if removed:
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
     return kept, removed
+
+
+def _staff_tops(root, bar: dict) -> list[tuple[float, float]]:
+    """(top line y, bottom line y) of each staff of the system the bar
+    is in, top to bottom, read at the bar's middle."""
+    import numpy as np
+
+    x = (bar["x0"] + bar["x1"]) / 2
+    out = []
+    for staff in root.iter("staff"):
+        lines = staff.findall("lines/line")
+        if len(lines) != 5:
+            continue
+        ys = []
+        for line in (lines[0], lines[-1]):
+            pts = sorted((float(p.get("x")), float(p.get("y"))) for p in line.findall("point"))
+            if not pts or not pts[0][0] - 50 <= x <= pts[-1][0] + 50:
+                break
+            ys.append(float(np.interp(x, [p[0] for p in pts], [p[1] for p in pts])))
+        if len(ys) == 2 and bar["y_top"] - 2 <= ys[0] and ys[1] <= bar["y_bottom"] + 2:
+            out.append((ys[0], ys[1]))
+    return sorted(out)
+
+
+def fermata_xs(sheets: "_Sheets", bar: dict, margin_il: float = 0.5
+               ) -> dict[int, list[tuple[float, bool]]] | None:
+    """{staff number (1 = top): (x middle, turned over) of each fermata
+    printed for it}
+    in one bar of the page: over each staff (the top one with the usual
+    band, a lower one only up to FERMATA_INNER_BAND_IL above it, since
+    the staff above is that close), and under the bottom staff turned
+    over. None when the bar's staves are not found in the sheet."""
+    root, ink = sheets.get(bar["sheet_name"])
+    il = bar["interline"]
+    x0, x1 = int(bar["x0"] - margin_il * il), int(bar["x1"] + margin_il * il)
+    staves = _staff_tops(root, bar)
+    if not staves:
+        return None
+    out: dict[int, list[tuple[float, bool]]] = {}
+    for k, (top, bottom) in enumerate(staves, start=1):
+        band = FERMATA_BAND_IL if k == 1 else FERMATA_INNER_BAND_IL
+        bands = [(False, top - band * il, top + 0.3 * il)]
+        if k == len(staves):
+            bands.append((True, bottom - 0.3 * il, bottom + FERMATA_BAND_IL * il))
+        for inverted, y0, y1 in bands:
+            comps = _components(ink, x0, int(y0), x1, int(y1))
+            for c in comps:
+                if _is_arch(c, il, inverted) and _has_dot(comps, c, il, inverted):
+                    out.setdefault(k, []).append((c[0] + c[2] / 2, inverted))
+    return out
+
+
+def place_fermatas(omr_path: Path, result_path: Path, hbars: list[dict]) -> int:
+    """A fermata printed on the page and missing from the score goes on
+    the note or rest of its staff that starts nearest its place along the
+    bar (onsets spread over the bar as the page spreads them: by share of
+    the bar's width). Bars whose staff already carries a fermata are left
+    as they are; `check_fermatas` deals with those. Returns fermatas
+    placed."""
+    if __name__.startswith("app."):
+        from app.fix_hbars import _measure_index_by_number
+        from app.structure_marks import page_measure_map
+    else:
+        from fix_hbars import _measure_index_by_number
+        from structure_marks import page_measure_map
+    tree = ET.parse(result_path)
+    part = tree.getroot().find("part")
+    if part is None:
+        return 0
+    measures = part.findall("measure")
+    by_number = _measure_index_by_number(measures)
+    sheets = _Sheets(omr_path)
+    divisions, placed = 1, 0
+    divisions_at = []
+    for m in measures:
+        d = m.find("attributes/divisions")
+        if d is not None and (d.text or "").isdigit() and int(d.text) > 0:
+            divisions = int(d.text)
+        divisions_at.append(divisions)
+    for bar in page_measure_map(omr_path, hbars):
+        if bar.get("count", 1) > 1:
+            continue
+        bi = by_number.get(bar["number"])
+        if bi is None:
+            continue
+        printed = fermata_xs(sheets, bar)
+        if not printed:
+            continue
+        measure = measures[bi]
+        onsets = _staff_onsets(measure)
+        length = max((t + d for st in onsets.values() for t, d, _n in st), default=0)
+        if not length:
+            continue
+        width = max(bar["x1"] - bar["x0"], 1.0)
+        for staff, xs in printed.items():
+            notes = onsets.get(str(staff), []) if len(onsets) > 1 or str(staff) in onsets \
+                else onsets.get(None, [])
+            if not notes or any(n.find("notations/fermata") is not None for _t, _d, n in notes):
+                continue
+            taken = set()
+            for x, inverted in sorted(xs):
+                share = (x - bar["x0"]) / width
+                # a note's place on the page is about the middle of its span
+                best = min((k for k in range(len(notes)) if k not in taken),
+                           key=lambda k: abs((notes[k][0] + 0.5 * notes[k][1]) / length - share),
+                           default=None)
+                if best is None:
+                    continue
+                taken.add(best)
+                note = notes[best][2]
+                notations = note.find("notations")
+                if notations is None:
+                    notations = ET.SubElement(note, "notations")
+                ET.SubElement(notations, "fermata",
+                              type="inverted" if inverted else "upright")
+                placed += 1
+    if placed:
+        tree.write(result_path, encoding="UTF-8", xml_declaration=True)
+    return placed
+
+
+def _staff_onsets(measure) -> dict:
+    """{staff text or None: [(onset, duration, note)]} of the first voice
+    met on each staff; a chord counts once, by its first note."""
+    out: dict = {}
+    t, seen_voice = 0, {}
+    for el in measure:
+        if el.tag == "backup":
+            t -= int(el.findtext("duration", "0"))
+        elif el.tag == "forward":
+            t += int(el.findtext("duration", "0"))
+        elif el.tag == "note" and el.find("grace") is None:
+            dur = int(el.findtext("duration", "0"))
+            if el.find("chord") is not None:
+                continue
+            staff, voice = el.findtext("staff"), el.findtext("voice")
+            if seen_voice.setdefault(staff, voice) == voice:
+                out.setdefault(staff, []).append((t, dur, el))
+            t += dur
+    return out
+
+
+# ------------------------------------------------------------- pedal marks
+
+# A pedal line: a level stroke this long at least (interlines), starting
+# within PEDAL_GAP_IL of the "Ped." it continues, at that word's foot.
+PEDAL_LINE_MIN_IL = 4.0
+PEDAL_GAP_IL = 1.5
+
+
+def pedal_line_end(ink, box, il: float) -> int | None:
+    """Where the line of a "Ped." mark ends, or None when no line runs on
+    from `box` (x, y, w, h). The letters "PED." in a bold hand font read
+    as a dynamic ("pp"); a dynamic is never followed by a long level line
+    at its own foot that ends in a tick up, a pedal mark is. A pedal
+    line that ends with no tick is not recognised."""
+    import numpy as np
+
+    x, y, w, h = (int(v) for v in box)
+    rows = range(max(0, y + h // 2), min(ink.shape[0], y + h + int(0.5 * il)))
+    start_lo, start_hi = x + w, min(ink.shape[1], x + w + int(PEDAL_GAP_IL * il))
+    best = None
+    for r in rows:
+        row = ink[r]
+        on = np.nonzero(row[start_lo:start_hi])[0]
+        if not len(on):
+            continue
+        a = start_lo + int(on[0])
+        b = a
+        while b + 1 < ink.shape[1] and (row[b + 1] or (b + 3 < ink.shape[1] and row[b + 2:b + 4].any())):
+            b += 1
+        if b - a >= PEDAL_LINE_MIN_IL * il and (best is None or b > best) \
+                and _hooked(ink, r, b, il):
+            best = b
+    return best
+
+
+def _hooked(ink, row: int, end: int, il: float) -> bool:
+    """A pedal line ends in a tick going up from it (the release); a tie
+    or slur that happens to run on level from a dynamic does not."""
+    top = max(0, row - int(1.5 * il))
+    cols = ink[top:row + 1, max(0, end - int(0.4 * il)):end + 1]
+    if not cols.size:
+        return False
+    rows = cols.any(axis=1)
+    run = 0
+    for v in rows[::-1]:
+        if not v:
+            break
+        run += 1
+    if run < 0.8 * il:
+        return False
+    # a barline the line runs into goes on down past it; a tick does not
+    below = ink[row + int(0.4 * il) + 1:row + int(1.2 * il), max(0, end - int(0.4 * il)):end + 1]
+    return not (below.size and below.any(axis=1).all())
+
+
+def pedal_marks(omr_path: Path) -> list[tuple[int, int, int, int, tuple]]:
+    """(sheet ordinal, x, y, line end x, box) of each dynamic Audiveris
+    read that is a "Ped." with its line."""
+    sheets = _Sheets(omr_path)
+    out = []
+    with zipfile.ZipFile(omr_path) as z:
+        names = sorted({n.split("/")[0] for n in z.namelist() if n.startswith("sheet#")},
+                       key=lambda s: int(s.split("#")[1]))
+    for index, name in enumerate(names):
+        root, ink = sheets.get(name)
+        il = _interline(root)
+        if not il:
+            continue
+        for el in root.iter("dynamics"):
+            box = _bounds(el)
+            if box is None:
+                continue
+            end = pedal_line_end(ink, box, il)
+            if end is not None:
+                x, y, w, h = box
+                out.append((index, int(x + w / 2), int(y + h / 2), end, box))
+    return out
+
+
+def _interline(root) -> float | None:
+    for staff in root.iter("staff"):
+        lines = staff.findall("lines/line")
+        if len(lines) == 5:
+            ys = [float(l.find("point").get("y")) for l in lines if l.find("point") is not None]
+            if len(ys) == 5:
+                return (ys[-1] - ys[0]) / 4
+    return None
+
+
+def place_pedals(omr_path: Path, result_path: Path, hbars: list[dict]) -> int:
+    """Each "Ped." line on the page as <pedal type="start" line="yes"> on
+    the bar it starts in and a stop at the bar its line ends in, in place
+    of the dynamic its letters were read as (that bar's dynamic of the
+    same kind, if the score holds one there). Returns pedal marks
+    placed."""
+    if __name__.startswith("app."):
+        from app.fix_hbars import _measure_index_by_number
+        from app.structure_marks import page_measure_map
+    else:
+        from fix_hbars import _measure_index_by_number
+        from structure_marks import page_measure_map
+    marks = pedal_marks(omr_path)
+    if not marks:
+        return 0
+    bars = page_measure_map(omr_path, hbars)
+
+    def bar_at(sheet: int, x: float, y: float):
+        # the bar whose span holds x, on the system whose staves the mark
+        # lies between or under (a pedal line is printed below its staff)
+        name = f"sheet#{sheet + 1}"
+        row = [b for b in bars if b["sheet_name"] == name and b["x0"] <= x < b["x1"]
+               and b["y_top"] - b["interline"] <= y <= b["y_bottom"] + 6 * b["interline"]]
+        return min(row, key=lambda b: abs(y - b["y_bottom"]))["number"] if row else None
+
+    starts = []
+    for k, (sheet, x, y, end, _box) in enumerate(marks):
+        first, last = bar_at(sheet, x, y), bar_at(sheet, end - 1, y)
+        if first is not None and last is not None:
+            starts.append((first, last))
+    tree = ET.parse(result_path)
+    part = tree.getroot().find("part")
+    if part is None:
+        return 0
+    measures = part.findall("measure")
+    by_number = _measure_index_by_number(measures)
+    placed = 0
+    for number, last in starts:
+        bi, ei = by_number.get(number), by_number.get(last)
+        if bi is None or ei is None or ei < bi or any(
+                p.get("type") == "start" for p in measures[bi].iter("pedal")):
+            continue
+        # the dynamic its letters were read as
+        for i in range(max(bi - 1, 0), min(bi + 2, len(measures))):
+            for d in list(measures[i].findall("direction")):
+                kinds = [c.tag for dyn in d.iter("dynamics") for c in dyn]
+                if kinds and all(t in ("pp", "p") for t in kinds):
+                    measures[i].remove(d)
+        start = ET.Element("direction", placement="below")
+        ET.SubElement(ET.SubElement(start, "direction-type"), "pedal",
+                      type="start", line="yes")
+        at = 0
+        for j, child in enumerate(measures[bi]):
+            if child.tag in ("print", "attributes") or (
+                    child.tag == "barline" and child.get("location") == "left"):
+                at = j + 1
+        measures[bi].insert(at, start)
+        stop = ET.Element("direction", placement="below")
+        ET.SubElement(ET.SubElement(stop, "direction-type"), "pedal", type="stop", line="yes")
+        right = [j for j, c in enumerate(measures[ei]) if c.tag == "barline"
+                 and c.get("location") == "right"]
+        if right:
+            measures[ei].insert(right[0], stop)
+        else:
+            measures[ei].append(stop)
+        placed += 1
+    if placed:
+        tree.write(result_path, encoding="UTF-8", xml_declaration=True)
+    return placed

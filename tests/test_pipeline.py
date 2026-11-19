@@ -1831,6 +1831,99 @@ def test_silent_bars_after_a_multirest_stay_at_the_end_of_the_run():
     assert fix_hbars._plain_silence_after(1, {1: 5}, [True, False, False, False, True]) == 2
 
 
+# --------------------------------------------------------------- page text
+
+def test_bracketed_alterations_are_parsed():
+    from app.chord_names import parse_chord
+    flat13 = parse_chord("D7(b13)")
+    assert flat13["kind"] == "dominant" and flat13["degrees"] == [(13, -1, "add")]
+    assert parse_chord("C7(#11)")["degrees"] == [(11, 1, "add")]
+    assert parse_chord("F7(b9)")["degrees"] == [(9, -1, "add")]
+    sus = parse_chord("G7(sus4)")
+    assert (sus["kind"], sus["kind_text"]) == ("suspended-fourth", "7sus4"), sus
+    assert parse_chord("C(sus4)")["kind"] == "suspended-fourth"
+    assert parse_chord("Csus4(sus4)") is None, "one suspension, not two"
+
+
+def test_chord_name_with_no_note_under_it_goes_on_its_beat():
+    """A name printed over a beat where the written rhythm has a rest or
+    a held note stands on that beat, by its place along the bar."""
+    from fractions import Fraction
+
+    from app import lead_chords
+    beat, length = Fraction(4), Fraction(16)          # 4/4, divisions 4
+    assert lead_chords._beat_by_place(0.66, length, beat, Fraction(-1)) == 12
+    assert lead_chords._beat_by_place(0.0, length, beat, Fraction(-1)) == 0
+    # later than the name before it, and never past the bar's end
+    assert lead_chords._beat_by_place(0.0, length, beat, Fraction(2)) == 4
+    assert lead_chords._beat_by_place(0.9, length, beat, Fraction(12)) is None
+    measure = ET.fromstring(
+        "<measure><attributes><divisions>4</divisions></attributes>"
+        + note(2) + "<note><rest/><duration>14</duration><voice>1</voice></note></measure>")
+    moments = lead_chords._score_onsets(measure)
+    pos, offset = lead_chords._position(measure, moments, Fraction(12))
+    assert measure[pos] is moments[1][1] and offset == 10
+
+
+def test_metronome_note_glyph_is_told_from_letters():
+    import cv2
+    import numpy as np
+
+    from app import page_words
+    il = 18
+    quarter = np.zeros((54, 20), np.uint8)
+    cv2.ellipse(quarter, (9, 45), (9, 6), -20, 0, 360, 1, -1)
+    quarter[0:45, 16:19] = 1
+    assert page_words._note_glyph(quarter.astype(bool), il) == "quarter"
+    half = np.zeros((54, 20), np.uint8)
+    cv2.ellipse(half, (9, 45), (9, 6), -20, 0, 360, 1, 2)
+    half[0:45, 16:19] = 1
+    assert page_words._note_glyph(half.astype(bool), il) == "half"
+    letter = np.zeros((54, 20), np.uint8)          # an "L": no head
+    letter[:, 0:3] = 1
+    letter[50:, :] = 1
+    assert page_words._note_glyph(letter.astype(bool), il) is None
+
+
+def test_digit_loops_decide_six_eight_nine():
+    import cv2
+    import numpy as np
+
+    from app import page_words
+    eight = np.zeros((34, 18), np.uint8)
+    cv2.circle(eight, (9, 8), 6, 1, 3)
+    cv2.circle(eight, (9, 24), 7, 1, 3)
+    assert page_words._digit_text(eight.astype(bool)) == "8"
+    six = np.zeros((34, 18), np.uint8)
+    cv2.circle(six, (9, 24), 7, 1, 3)
+    six[2:22, 2:5] = 1
+    assert page_words._digit_text(six.astype(bool)) == "6"
+    nine = six[::-1].copy()
+    assert page_words._digit_text(nine.astype(bool)) == "9"
+
+
+def test_pedal_line_is_found_and_a_tie_is_not():
+    import numpy as np
+
+    from app import page_ink
+    il = 18
+    ink = np.zeros((200, 600), bool)
+    ink[100:137, 20:76] = True                      # "Ped." letters
+    ink[134:137, 80:400] = True                     # its line, at the foot
+    ink[115:137, 398:401] = True                    # the release tick up
+    assert page_ink.pedal_line_end(ink, (20, 100, 56, 37), il) == 400
+    ink[115:137, 398:401] = False                   # no tick: a tie or slur
+    assert page_ink.pedal_line_end(ink, (20, 100, 56, 37), il) is None
+
+
+def test_header_lines_agree_only_when_read_alike():
+    from app import fix_titles
+    assert fix_titles._agree("Wilhelm Miiller", "Wilhelm Mi\u2018lller", fix_titles.CREDIT_AGREEMENT)
+    assert not fix_titles._agree("559. 2018", "Sep. 2013", fix_titles.CREDIT_AGREEMENT)
+    assert not fix_titles._agree("Aw. - 2m IleAuz", "Age. - R4F Kravz", fix_titles.CREDIT_AGREEMENT)
+    assert fix_titles._agree("ELECTRIC 0", "Electric Piano", fix_titles.PART_NAME_LIKE)
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()
