@@ -726,7 +726,7 @@ def _onsets(measure):
             now += int(el.findtext("duration") or 0)
 
 
-def _drop_signature_heads(systems, ink_rows, measures) -> int:
+def _drop_signature_heads(systems, ink_rows, read_rows, measures) -> int:
     """Take out the notes Audiveris read in a time signature's digits.
 
     A mid-piece signature Audiveris does not recognise is two round
@@ -736,15 +736,20 @@ def _drop_signature_heads(systems, ink_rows, measures) -> int:
     tenths from the bar's left) starts inside the columns of the signature
     found on its staff, and every note of its chord does; the chord opens
     its voice. Its time is taken off the voice (the backup after it).
-    Returns notes taken out."""
+    Only on a system of two staves or more, where every staff's lower
+    digit reads as a denominator and some staff's upper digit reads: on
+    one staff an accidental and a head can pass for a signature's ink. Returns notes taken out."""
     dropped = 0
     index = 0
-    for sy, row in zip(systems, ink_rows):
+    for sy, row, read_row in zip(systems, ink_rows, read_rows):
         il = sy["interline"]
-        for (left, _, special), found in zip(sy["stacks"], row):
+        for (left, _, special), found, read in zip(sy["stacks"], row, read_row):
             if special == "CAUTIONARY":
                 continue
-            if found is not None and index < len(measures) and il:
+            digits = (found is not None and read is not None and len(found) >= 2
+                      and all(low & set(DENOMINATORS) for _, low in read)
+                      and any(up for up, _ in read))
+            if digits and index < len(measures) and il:
                 dropped += _drop_heads_in(measures[index], left, [f[2] for f in found], il)
             index += 1
     return dropped
@@ -823,8 +828,9 @@ def repair_times(omr_path: Path, result_path: Path) -> int:
     if not _shape_matches(systems, _lines(measures)):
         return 0
     ink = _signature_ink(omr_path)
-    dropped = _drop_signature_heads(systems, ink, measures)
-    starts = _signature_starts(systems, _read_signatures(ink))
+    read = _read_signatures(ink)
+    dropped = _drop_signature_heads(systems, ink, read, measures)
+    starts = _signature_starts(systems, read)
     in_force = _meters_in_force(measures)
     order = sorted(i for i in starts if i < len(measures))
     written = 0
