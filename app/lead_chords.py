@@ -84,6 +84,13 @@ MIN_DISTINCT = 3
 NEAR_NOTE_IL = 3.0
 
 
+# A name whose moment by order lies more than this many beats from its
+# place along the bar is placed by its place instead.
+FAR_BEATS = 2.0
+# Where beat one stands after a barline when no onset marks it (interlines).
+BEAT_ONE_IL = 2.0
+
+
 # What Audiveris read as played: ink centred in one of these is not text.
 # Only heads, stems and ledger lines: Audiveris reads a printed "A" as a
 # marcato accent and the sharp of "F#" as an accidental now and then.
@@ -353,6 +360,56 @@ def _chord_words(direction: ET.Element) -> bool:
     return bool(tokens) and all(parse_chord(tidy(re.sub(r"^\d\.?", "", t))) for t in tokens)
 
 
+def _bar_shape(measure: ET.Element, divisions: int, time: tuple[int, int]
+               ) -> tuple[Fraction, Fraction]:
+    """(length, beat) of a bar in divisions: the length its first voice
+    fills when that is longer than the metre's, and the felt beat (a
+    dotted quarter in 6/8, 9/8, 12/8)."""
+    beats, beat_type = time
+    length = Fraction(beats * 4 * divisions, beat_type)
+    filled = Fraction(0)
+    for el in measure:
+        if el.tag == "backup":
+            break
+        if el.tag == "forward" or (el.tag == "note" and el.find("chord") is None
+                                    and el.find("grace") is None):
+            filled += int(el.findtext("duration", "0"))
+    length = max(length, filled)
+    beat = Fraction(3 * divisions, 2) if beat_type == 8 and beats % 3 == 0 and beats > 3 \
+        else Fraction(4 * divisions, beat_type)
+    return length, beat
+
+
+def _beat_by_place(share: float, length: Fraction, beat: Fraction,
+                   after: Fraction) -> Fraction | None:
+    """The beat a name stands on by its place along the bar: its share of
+    the way from the bar's first onset to its end, to the nearest beat,
+    and later than the name before it. None when no beat is left."""
+    if beat <= 0 or length <= 0:
+        return None
+    count = int(length // beat)
+    k = min(max(round(share * count), 0), count - 1)
+    at = k * beat
+    while at <= after:
+        at += beat
+    return at if at < length else None
+
+
+def _position(measure: ET.Element, moments: list[tuple[Fraction, ET.Element]],
+              at: Fraction) -> tuple[int, Fraction]:
+    """Where in the measure a harmony at time `at` goes, and its offset:
+    before the last moment of the first voice that starts no later than
+    `at`, or at the very start of the bar when none does."""
+    before = [(t, note) for t, note in moments if t <= at]
+    if not before:
+        # the voice opens with a forward (nothing written yet): from the
+        # bar's start
+        first = next(k for k, el in enumerate(measure) if el.tag in ("note", "forward", "backup"))
+        return first, at
+    t, note = before[-1]
+    return list(measure).index(note), at - t
+
+
 def place(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
           verbose: bool = False) -> int:
     """Write the chord names printed above the staff into a single-part
@@ -420,7 +477,16 @@ def place(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
             else:
                 # over no note: the moment its place along the bar stands for
                 where = sum(o[k] < x for o in inside)
-            placed.setdefault(m, []).append((where, max(len(inside), 1), order, n["chord"]))
+            # its share of the bar, for a name the score has no note under
+            # (see _beat_by_place): from where beat one stands to the bar's
+            # end. Beat one is the first onset in the bar's first quarter
+            # (ink on the barline itself is no note); a bar that starts
+            # with no onset read starts a little after its barline.
+            first = [o[k] for o in inside if o[k] > bar["x0"] + il]
+            start = first[0] if first and first[0] - bar["x0"] < 0.25 * (bar["x1"] - bar["x0"]) \
+                else bar["x0"] + BEAT_ONE_IL * il
+            share = min(max((anchor - start) / max(bar["x1"] - start, 1.0), 0.0), 1.0)
+            placed.setdefault(m, []).append((where, max(len(inside), 1), order, n["chord"], share))
 
     divisions = 1
     written = 0
@@ -436,10 +502,15 @@ def place(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
                 dropped += 1
     if verbose and dropped:
         print(f"  {dropped} text direction(s) that only repeat chord names taken out")
+    time = (4, 4)
     for i, measure in enumerate(measures):
         d = measure.find("attributes/divisions")
         if d is not None and d.text and int(d.text) > 0:
             divisions = int(d.text)
+        t = measure.find("attributes/time")
+        if t is not None and (t.findtext("beats") or "").isdigit() \
+                and (t.findtext("beat-type") or "").isdigit():
+            time = (int(t.findtext("beats")), int(t.findtext("beat-type")))
         if i not in placed:
             continue
         moments = _score_onsets(measure)
@@ -449,29 +520,48 @@ def place(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
             # with nothing to hang on
             if verbose:
                 print(f"  measure {measure.get('number')}: empty in the score; "
-                      + " ".join(c["text"] for *_r, c in sorted(placed[i], key=lambda p: p[2])) + " not written")
+                      + " ".join(p[3]["text"] for p in sorted(placed[i], key=lambda p: p[2])) + " not written")
             continue
         taken = -1
-        for where, of, _order, chord in sorted(placed[i], key=lambda p: p[2]):
+        last = Fraction(-1)                 # the time of the name before
+        length, beat = _bar_shape(measure, divisions, time)
+        for where, of, _order, chord, share in sorted(placed[i], key=lambda p: p[2]):
             # the k-th moment on the page is the k-th in the score, when both
             # have as many; else the one at the same share of the bar
             j = where if of == len(moments) else round(where * len(moments) / of)
             j = min(max(j, taken + 1), len(moments) - 1)
-            if j <= taken:
-                if verbose:
-                    print(f"  measure {measure.get('number')}: no moment left for {chord['text']}")
-                continue
-            taken = j
-            h = ET.fromstring(harmony_xml(chord, 0).strip())
-            note = moments[j][1]
-            pos = list(measure).index(note)
+            # a moment far from where the name stands along the bar is not
+            # its note: the score holds fewer moments than the page (a
+            # rhythm the engine misread), and order alone runs the name
+            # onto a later one
+            far = j > taken and \
+                abs(float(moments[j][0]) - share * float(length)) > FAR_BEATS * float(beat)
+            if j > taken and not far:
+                taken = j
+                at, offset, how = moments[j][0], 0, "by order" if of == len(moments) else \
+                    f"by share ({of} on the page, {len(moments)} in the score)"
+                pos = list(measure).index(moments[j][1])
+            else:
+                # no note left to stand on (a rest or a tie in the written
+                # rhythm, a name on the off-beat): the name goes on the beat
+                # its place along the bar stands for, as an offset from the
+                # moment before it
+                at = _beat_by_place(share, length, beat, last)
+                if at is None:
+                    if verbose:
+                        print(f"  measure {measure.get('number')}: no beat left for {chord['text']}")
+                    continue
+                pos, offset = _position(measure, moments, at)
+                how = "by its place along the bar"
+            last = at
+            h = ET.fromstring(harmony_xml(chord, int(offset)).strip())
             h.tail = (measure[pos - 1].tail if pos else measure.text) or "\n"
             measure.insert(pos, h)
             written += 1
             if verbose:
-                beat = moments[j][0] / divisions
-                how = "by order" if of == len(moments) else f"by share ({of} on the page, {len(moments)} in the score)"
-                print(f"  measure {measure.get('number')}: {chord['text']} at {float(beat):g} quarters, {how}")
+                print(f"  measure {measure.get('number')}: {chord['text']} at "
+                      f"{float(at / divisions):g} quarters, {how} (onset {where} of {of}, "
+                      f"{share:.2f} along the bar)")
     tree.write(result_path, encoding="UTF-8", xml_declaration=True)
     return written
 

@@ -127,9 +127,14 @@ def parse_chord(text: str) -> dict | None:
     # "m(maj7)" is a quality written with a bracket, not an alteration
     if paren and s in QUALITIES:
         paren = None
+    sus = ""
     if paren:
         for part in re.split(r"[,\s]+", paren.group(1)):
             if not part:
+                continue
+            # "C7(sus4)": the suspension in brackets is the quality's own
+            if re.fullmatch(r"sus[24]?", part) and not sus:
+                sus = part if part != "sus" else "sus4"
                 continue
             m = re.match(r"^(add|no|omit)?(bb|b|##|#)?(\d{1,2})$", part)
             if not m or not 2 <= int(m.group(3)) <= 13:
@@ -150,6 +155,10 @@ def parse_chord(text: str) -> dict | None:
         acc = sign if sign != "add" else ""
         chord["degrees"].insert(0, (degree, ALTER[acc], "add"))
         s = s[:tail.start()]
+    if sus:
+        if "sus" in s:
+            return None
+        s += sus
     kind = QUALITIES.get(s) or QUALITIES.get(s.lower())
     if kind is None:
         return None
@@ -364,15 +373,19 @@ class Names:
         """A sign printed touching its neighbour (the sharp of F#ø7 run
         into the ø, the B of Bø7 into it): a part wider than a sign is
         cut at its thinnest column, and kept cut only when one side is a
-        sharp, a flat or a half-diminished sign by its shape."""
+        sharp, a flat or a half-diminished sign by its shape. A bracket
+        run into the sign it opens ("(b13)" in small raised print) is
+        narrower than a capital but taller than wide: it is cut the same
+        way, with its own narrower margins."""
         out = []
         for p in tok:
-            if p["w"] < 0.9 * cap or p["h"] < 0.4 * cap:
+            bracketed = p["h"] >= 0.4 * cap and p["w"] >= 0.35 * cap and p["h"] >= 1.5 * p["w"]
+            if (p["w"] < 0.9 * cap and not bracketed) or p["h"] < 0.4 * cap:
                 out.append(p)
                 continue
             g = self.lab[p["y"]:p["y"] + p["h"], p["x"]:p["x"] + p["w"]] == p["i"]
             ink = g.sum(axis=0)
-            edge = max(int(0.25 * cap), 2)
+            edge = max(int(0.25 * cap), 2) if p["w"] >= 0.9 * cap else max(int(0.3 * p["w"]), 2)
             best = None
             for x in range(edge, p["w"] - edge):
                 if ink[x] <= 0.2 * p["h"] and (best is None or ink[x] < ink[best]):
@@ -383,6 +396,9 @@ class Names:
                 if a and b:
                     sa = self.accidental(a, cap) or ("ø" if self.slashed_o(a, cap) else None)
                     sb = "ø" if self.slashed_o(b, cap) else None
+                    if bracketed and not sa and not sb:
+                        # the sign is the bracket's right side: "(" is no sign
+                        sb = self.accidental(b, cap)
                     if sa or sb:
                         if sa:
                             a["sign"] = sa
