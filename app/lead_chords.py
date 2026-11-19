@@ -60,12 +60,14 @@ from pathlib import Path
 
 try:
     from app.chord_names import System, harmony_xml, page_names, parse_chord, tidy
-    from app.fix_hbars import _measure_index_by_number, detect_hbars
+    from app.fix_hbars import _measure_index_by_number, _tidy_text, detect_hbars
     from app.structure_marks import page_measure_map
+    from app.postprocess import clean_word
 except ImportError:  # local_bench puts app/ itself on sys.path
     from chord_names import System, harmony_xml, page_names, parse_chord, tidy
-    from fix_hbars import _measure_index_by_number, detect_hbars
+    from fix_hbars import _measure_index_by_number, _tidy_text, detect_hbars
     from structure_marks import page_measure_map
+    from postprocess import clean_word
 
 # A page prints chord names when its names outnumber the other text on
 # their line by this much ...
@@ -126,7 +128,82 @@ def _onsets(el: ET.Element, il: float) -> list[tuple[float, float]]:
     return out
 
 
-def read_pages(omr: Path, verbose: bool = False) -> list[dict]:
+def _page_box(s: System, c: dict) -> tuple[float, float, float, float] | None:
+    """(x0, y0, x1, y1) on the page of a name's ink (its rows count from
+    the staff's top line, `chord_names.read_names`)."""
+    if "y" not in c:
+        return None
+    top = s.top((c["x"] + c["x1"]) / 2)
+    return c["x"], top + c["y"], c["x1"], top + c["y1"]
+
+
+def _page_words(root: ET.Element) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """Every word Audiveris read on the page as text, with its box."""
+    out = []
+    for w in root.iter("word"):
+        b = _box(w)
+        if b and w.get("value"):
+            out.append((w.get("value"), (b[0], b[1], b[0] + b[2], b[1] + b[3])))
+    return out
+
+
+def _name_words(page: dict) -> set[str]:
+    """The words Audiveris read off the ink of a chord name this page
+    prints (its plain-text reading of "Amaj9" as "Amajs", of "Dm" as
+    "Om"): their boxes lie mostly inside a name's box."""
+    out = set()
+    for value, (x0, y0, x1, y1) in page["words"]:
+        for n in page["names"]:
+            if n.get("box") is None:
+                continue
+            a0, b0, a1, b1 = n["box"]
+            pad = 0.3 * n["il"]
+            over_x = min(x1, a1 + pad) - max(x0, a0 - pad)
+            over_y = min(y1, b1 + pad) - max(y0, b0 - pad)
+            inside = over_x >= 0.6 * (x1 - x0) and over_y >= 0.6 * (y1 - y0)
+            # or the word holds the whole name and little more (a name
+            # read with the rehearsal box beside it, "lAmajs")
+            holds = min(x1, a1) - max(x0, a0) >= 0.8 * (a1 - a0) \
+                and min(y1, b1) - max(y0, b0) >= 0.8 * (b1 - b0) and x1 - x0 <= 2.0 * (a1 - a0)
+            if inside or holds:
+                out.add(value)
+                # as the text steps leave it in the score ("3m7" -> "3m")
+                for v in (clean_word(value), _tidy_text(value)):
+                    if v:
+                        out.update(v.split())
+                break
+    return out
+
+
+def _name_direction(direction: ET.Element, words: set[str]) -> bool:
+    """A text direction whose every word is a reading of chord-name ink."""
+    texts = [w.text or "" for w in direction.iter("words")]
+    if not texts or any(direction.find(f"direction-type/{t}") is not None
+                        for t in ("rehearsal", "segno", "coda", "dynamics")):
+        return False
+    tokens = " ".join(texts).split()
+    return bool(tokens) and all(t in words for t in tokens)
+
+
+def _slash_onsets(omr: Path, hbars: list[dict] | None) -> dict[str, dict[int, list[tuple[float, float]]]]:
+    """(left, centre) of the slashes of every bar of beat slashes
+    (`slash_bars`, which writes them into the score): Audiveris reads
+    none, and a name over such a bar is printed over its beat's slash."""
+    try:
+        try:
+            from app.slash_bars import slash_bars
+        except ImportError:
+            from slash_bars import slash_bars
+        out: dict[str, dict[int, list[tuple[float, float]]]] = {}
+        for b in slash_bars(omr, hbars if hbars is not None else detect_hbars(omr)):
+            out.setdefault(b["sheet_name"], {}).setdefault(b["system"], []).extend(
+                (sl["x"], sl["cx"]) for sl in b["slashes"])
+        return out
+    except Exception:  # noqa: BLE001 - the names are placed without them
+        return {}
+
+
+def read_pages(omr: Path, verbose: bool = False, hbars: list[dict] | None = None) -> list[dict]:
     """Every page that prints chord names, with its names: each
     {sheet, system, x, x1, chord, il, onsets}. Pages that do not are left
     out (see the module note for the rule)."""
@@ -134,6 +211,7 @@ def read_pages(omr: Path, verbose: bool = False) -> list[dict]:
     from PIL import Image
 
     pages = []
+    slashes = _slash_onsets(omr, hbars)
     with zipfile.ZipFile(omr) as z:
         for name in _sheet_names(z):
             root = ET.fromstring(z.read(f"{name}/{name}.xml").decode("utf-8", "replace"))
@@ -167,10 +245,12 @@ def read_pages(omr: Path, verbose: bool = False) -> list[dict]:
                       f"{len(systems)} staves -> {'chord names' if prints else 'none'}")
             if not prints:
                 continue
-            pages.append({"sheet": name, "onsets": {si: _onsets(s.el, s.il) for si, s in zip(index, systems)},
+            onsets = {si: sorted(_onsets(s.el, s.il) + slashes.get(name, {}).get(si, []))
+                      for si, s in zip(index, systems)}
+            pages.append({"sheet": name, "onsets": onsets, "words": _page_words(root),
                           "names": [
                 {"system": si, "x": c["x"], "x1": c["x1"], "chord": c, "il": s.il,
-                 "onsets": _onsets(s.el, s.il)} for si, s, c in good]})
+                 "onsets": onsets[si], "box": _page_box(s, c)} for si, s, c in good]})
     return pages
 
 
@@ -218,10 +298,12 @@ def _score_onsets(measure: ET.Element) -> list[tuple[Fraction, ET.Element]]:
 MAX_SHIFT = 4
 
 
-def _shift(page: dict, bars: list[dict], measures: list, by_number: dict) -> int:
+def _shift(page: dict, bars: list[dict], measures: list, by_number: dict,
+           ties: bool = False):
     """How many bars the score runs ahead of the page's printed numbers:
     the shift under which the most bars hold as many notes and rests on
-    the page as in the score (no shift when nothing beats it)."""
+    the page as in the score (no shift when nothing beats it). ties: the
+    shifts that do as well as the best, all of them."""
     counts = []
     for b in bars:
         row = page["onsets"].get(b["system"], [])
@@ -235,7 +317,28 @@ def _shift(page: dict, bars: list[dict], measures: list, by_number: dict) -> int
                     and len(_score_onsets(measures[m + shift])) == count:
                 n += 1
         return n
+    if ties:
+        scores = {k: agree(k) for k in range(-MAX_SHIFT, MAX_SHIFT + 1)}
+        return [k for k, v in scores.items() if v == max(scores.values())]
     return max(range(-MAX_SHIFT, MAX_SHIFT + 1), key=lambda k: (agree(k), -abs(k)))
+
+
+def _line_shifts(page: dict, bars: list[dict], measures: list, by_number: dict,
+                 shift: int) -> dict[int, int]:
+    """The shift of each line of the page. An engine that lost or added a
+    bar part way down the page puts the lines below it off by another
+    bar, so a line whose bars point at one shift takes it. A line of
+    bars all alike (bars of beat slashes) fits several shifts equally:
+    it keeps the shift of the line above."""
+    lines = sorted({b["system"] for b in bars})
+    best = {si: _shift(page, [b for b in bars if b["system"] == si], measures, by_number, ties=True)
+            for si in lines}
+    out, last = {}, shift
+    for si in lines:
+        # the line above's shift (the page's for the first line) when it
+        # does as well, else the smallest that does
+        out[si] = last = last if last in best[si] else min(best[si], key=abs)
+    return out
 
 
 def _chord_words(direction: ET.Element) -> bool:
@@ -256,7 +359,9 @@ def place(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
     score as <harmony>. Returns how many were written; 0 (and the score
     untouched) when no page prints chord names."""
     omr_path, result_path = Path(omr_path), Path(result_path)
-    pages = read_pages(omr_path, verbose)
+    if hbars is None:
+        hbars = detect_hbars(omr_path)
+    pages = read_pages(omr_path, verbose, hbars)
     if not pages:
         return 0
     tree = ET.parse(result_path)
@@ -273,17 +378,24 @@ def place(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
     # every name to its bar and its moment on the page
     placed: dict[int, list[tuple[int, int, int, dict]]] = {}   # measure -> (k, of, order, chord)
     touched: set[int] = set()
+    # words read off the names' ink, on any page that prints names (Audiveris
+    # may hang one on the bar after the name's, over a page break)
+    name_words: set[str] = set()
     for page in pages:
         bars = [b for b in bar_map if b["sheet_name"] == page["sheet"]]
         shift = _shift(page, bars, measures, by_number)
         if verbose and shift:
             print(f"  {page['sheet']}: the score runs {shift:+d} bars from the printed numbers")
 
-        def measure_of(number):
+        line_shift = _line_shifts(page, bars, measures, by_number, shift)
+
+        def measure_of(number, system=None):
+            k = line_shift.get(system, shift)
             m = by_number.get(number)
-            return None if m is None or not 0 <= m + shift < len(measures) else m + shift
+            return None if m is None or not 0 <= m + k < len(measures) else m + k
+        name_words |= _name_words(page)
         for b in bars:
-            m = measure_of(b["number"])
+            m = measure_of(b["number"], b["system"])
             if m is not None:
                 touched.add(m)
         for order, n in enumerate(page["names"]):
@@ -297,7 +409,7 @@ def place(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
             x = near[k] if near is not None and abs(near[k] - anchor) < NEAR_NOTE_IL * il else anchor
             bar = next((b for b in row if b["x0"] <= x < b["x1"]),
                        row[0] if x < row[0]["x0"] else row[-1])
-            m = measure_of(bar["number"])
+            m = measure_of(bar["number"], bar["system"])
             if m is None:
                 if verbose:
                     print(f"  {page['sheet']}: no measure for printed bar {bar['number']} ({n['chord']['text']})")
@@ -319,7 +431,7 @@ def place(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
     dropped = 0
     for i in placed:
         for d in measures[i].findall("direction"):
-            if _chord_words(d):
+            if _chord_words(d) or _name_direction(d, name_words):
                 measures[i].remove(d)
                 dropped += 1
     if verbose and dropped:

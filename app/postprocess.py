@@ -384,16 +384,25 @@ def drop_phantom_clef_changes(result_path: Path) -> int:
                         removed += 1
                 tidy(measure)
 
-        # 2. a declaration of what is already in force
+        # 2. a declaration of what is already in force (on every staff it
+        # is for: a key for both staves after one for staff 2 alone is
+        # news to staff 1)
         for tag in ("clef", "key"):
-            current = None
+            current: dict = {}
             for i, measure in enumerate(measures):
                 for attrs, change in changes(measure, tag):
-                    if i > 0 and value(change) == current:
+                    staff, v = change.get("number"), value(change)
+                    if staff is None:
+                        same = current.get(None) == v and all(c == v for c in current.values())
+                    else:
+                        same = current.get(staff, current.get(None)) == v
+                    if i > 0 and same:
                         attrs.remove(change)
                         removed += 1
+                    elif staff is None:
+                        current = {None: v}
                     else:
-                        current = value(change)
+                        current[staff] = v
                 tidy(measure)
 
         # 3. a hold inside silence

@@ -1220,6 +1220,163 @@ def test_segno_and_coda_go_on_barlines_in_shared_code_once():
     assert second.find("direction/direction-type/segno") is not None
 
 
+# --------------------------------------------------------------------------- #
+# Beat slashes and chord names of a comping part.
+# --------------------------------------------------------------------------- #
+
+def _staff_system(width: int = 900, il: int = 18, top: int = 300):
+    """A page of ink with one five-line staff, and the Audiveris system
+    element that describes it (lines, one stack)."""
+    import numpy as np
+    ink = np.zeros((top + 10 * il, width), bool)
+    for k in range(5):
+        ink[top + k * il:top + k * il + 2, 20:width - 20] = True
+    lines = "".join(
+        f'<line thickness="2"><point x="20" y="{top + k * il}"/><point x="{width - 20}" y="{top + k * il}"/></line>'
+        for k in range(5))
+    el = ET.fromstring(f'<system><part><staff id="1" left="20" right="{width - 20}"><lines>{lines}</lines>'
+                       f'</staff></part><stack left="20" right="{width - 20}"/></system>')
+    return ink, el
+
+
+def _draw_slash(ink, x: int, top: int, il: int, stem: bool = False) -> None:
+    """A beat slash from the fourth line up to the second, rising to the
+    right; with `stem`, a stem down from its foot."""
+    import numpy as np
+    h = 2 * il
+    for k in range(h):
+        y = top + 3 * il - k
+        xx = x + int(k * 0.8)
+        ink[y - 2:y + 3, xx:xx + 6] = True
+    if stem:
+        ink[top + 3 * il:top + 6 * il, x:x + 2] = True
+
+
+def test_slash_finder_is_shared_and_tells_a_stemmed_slash():
+    """The chord-chart reader and the melodic pipeline find slashes with
+    one function (in app/slash_bars.py). A stem down from a slash's foot
+    makes it a rhythm slash, which the slash-bar step leaves alone."""
+    from app import slash_bars
+    from app.chord_names import System
+    chart = (REPO / "local_bench" / "chord_chart.py").read_text()
+    assert "def read_slashes" not in chart and "from slash_bars import read_slashes" in chart
+    il, top = 18, 300
+    ink, el = _staff_system(il=il, top=top)
+    for k, x in enumerate((150, 300, 450, 600)):
+        _draw_slash(ink, x, top, il, stem=k == 2)
+    s = System(ink, el, 0.0)
+    found = slash_bars.read_slashes(s, [])
+    assert len(found) == 4, found
+    assert [slash_bars.stemmed(s, f) for f in found] == [False, False, True, False]
+
+
+def _two_staff_bar(staff1: str, number: int) -> str:
+    return (f'<measure number="{number}">' + staff1 + backup(16)
+            + '<note><pitch><step>A</step><octave>2</octave></pitch><duration>16</duration>'
+              '<voice>5</voice><type>whole</type><staff>2</staff></note></measure>')
+
+
+def test_slash_bars_fill_only_an_empty_staff_with_one_slash_per_beat():
+    """A printed bar of four plain slashes in 4/4 becomes four slash-head
+    quarters on staff 1 when the score has nothing played there (a rest
+    the engines wrote gives way). A bar with a note on staff 1 keeps it,
+    and three slashes in a 4/4 bar are no bar of beat slashes."""
+    from app import slash_bars
+    attrs = ('<attributes><divisions>4</divisions><key><fifths>3</fifths></key>'
+             '<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>'
+             '<clef number="1"><sign>G</sign><line>2</line></clef>'
+             '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    rest = '<note><rest/><duration>16</duration><voice>1</voice><staff>1</staff></note>'
+    played = '<note><pitch><step>C</step><octave>5</octave></pitch><duration>16</duration><voice>1</voice><staff>1</staff></note>'
+    bars = [attrs + rest, rest, played, rest]
+    xml = ('<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0"><part-list>'
+           '<score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">'
+           + "".join(_two_staff_bar(b, n) for n, b in enumerate(bars, start=1)) + "</part></score-partwise>")
+    path = write("slash-bars.musicxml", xml)
+    four = [{"x": 0, "cx": 0, "open": None, "stem": False}] * 4
+    page = [{"sheet_name": "sheet#1", "number": 1, "slashes": four},
+            {"sheet_name": "sheet#1", "number": 2, "slashes": four},
+            {"sheet_name": "sheet#1", "number": 3, "slashes": four},
+            {"sheet_name": "sheet#1", "number": 4, "slashes": four[:3]}]
+    real = slash_bars.slash_bars
+    slash_bars.slash_bars = lambda omr, hbars: page
+    try:
+        assert slash_bars.place(Path("unused.omr"), path, hbars=[]) == 2
+    finally:
+        slash_bars.slash_bars = real
+    ms = ET.parse(path).getroot().find("part").findall("measure")
+
+    def staff1(m):
+        return [n for n in m.findall("note") if n.findtext("staff") == "1"]
+    for m in ms[:2]:
+        heads = staff1(m)
+        assert [n.findtext("notehead") for n in heads] == ["slash"] * 4
+        assert all(n.findtext("type") == "quarter" and n.findtext("duration") == "4" for n in heads)
+        assert all(n.findtext("pitch/step") == "B" and n.find("pitch/alter") is None for n in heads)
+        # staff 2 is untouched and still starts at the top of the bar
+        assert m.find("backup").findtext("duration") == "16"
+        assert [n.findtext("staff") for n in m.findall("note")][-1] == "2"
+    assert staff1(ms[2])[0].findtext("pitch/step") == "C" and staff1(ms[2])[0].find("notehead") is None
+    assert staff1(ms[3])[0].find("rest") is not None
+
+
+def test_capital_height_is_the_height_names_start_with():
+    """In a jazz font the small raised figures and the lower-case letters
+    outnumber the capitals ("Amaj9": one capital, four small letters).
+    The capital is the height most names start with."""
+    from types import SimpleNamespace
+    import numpy as np
+    from app import chord_names
+    parts, x = [], 0
+    for _name in range(8):
+        parts.append({"x": x, "y": 40, "w": 16, "h": 34})              # the capital
+        for k in range(4):                                               # "maj9", raised
+            parts.append({"x": x + 18 + 13 * k, "y": 40, "w": 12, "h": 20})
+        x += 300
+    names = SimpleNamespace(parts=parts, box=np.zeros((120, 2400), np.uint8))
+    system = SimpleNamespace(il=17.6)
+    assert chord_names.letter_height([system], [names]) == 34
+
+
+def test_sus_with_its_u_lost_is_still_sus():
+    from app.chord_names import parse_chord, tidy
+    assert parse_chord(tidy("Ess4)"))["kind"] == "suspended-fourth"
+
+
+def test_words_read_off_a_chord_name_leave_with_it():
+    """Audiveris reads a chord name's ink as a word too ("Amaj9" as
+    "Amajs", "Dm" as "Om"). When the name becomes a harmony, a direction
+    whose every word is such a reading goes; other words stay."""
+    from app import lead_chords
+    page = {"words": [("Om", (100, 50, 140, 80)), ("3m7", (300, 50, 360, 80)),
+                      ("Fine", (600, 50, 660, 80))],
+            "names": [{"box": (98, 48, 140, 82), "il": 18}, {"box": (300, 50, 361, 80), "il": 18}]}
+    words = lead_chords._name_words(page)
+    assert {"Om", "3m7"} <= words and "Fine" not in words
+
+    def direction(text):
+        return ET.fromstring(f"<direction><direction-type><words>{text}</words></direction-type></direction>")
+    assert lead_chords._name_direction(direction("Om"), words)
+    assert lead_chords._name_direction(direction("3m"), words)        # as the word cleanup left it
+    assert not lead_chords._name_direction(direction("Fine"), words)
+
+
+def test_key_for_both_staves_after_a_key_for_one_is_kept():
+    """A grand staff whose left hand changes key a bar early (a key for
+    staff 2 alone), then both staves (a key with no number): the second
+    is news to the right hand and stays."""
+    attrs = ('<attributes><divisions>4</divisions><key><fifths>-1</fifths></key>'
+             '<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>')
+    pitch = '<note><pitch><step>A</step><octave>4</octave></pitch><duration>16</duration><voice>1</voice><staff>1</staff></note>'
+    bars = [attrs + pitch,
+            '<attributes><key number="2"><fifths>3</fifths></key></attributes>' + pitch,
+            '<attributes><key><fifths>3</fifths></key></attributes>' + pitch]
+    path = write("staff-keys.musicxml", score(bars))
+    postprocess.drop_phantom_clef_changes(path)
+    ms = ET.parse(path).getroot().find("part").findall("measure")
+    assert ms[2].find("attributes/key") is not None
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()
