@@ -1385,6 +1385,10 @@ def test_silent_bars_after_a_multirest_stay_at_the_end_of_the_run():
           [1, 2, 7, 8, 9], stack_sounds=[True, False, False, False, True])
     assert len(_bars(path)) == 9, len(_bars(path))
     assert _marks(path) == [(1, 5)]
+    # a multirest printed right after is a rest of its own, never these
+    # bars (Adele Trombone 1: rests of 3 and 3 side by side)
+    assert fix_hbars._plain_silence_after(1, {1: 3, 2: 3}, [True, False, False, True]) == 0
+    assert fix_hbars._plain_silence_after(1, {1: 5}, [True, False, False, False, True]) == 2
 
 
 def main() -> int:

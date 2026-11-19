@@ -182,22 +182,26 @@ def _shape_matches(systems, lines) -> bool:
                for sy, line in zip(systems, lines))
 
 
-def repair_bars(omr_path: Path, result_path: Path, hbars: list[dict] | None = None
-                ) -> tuple[int, int]:
+def repair_bars(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
+                insert: bool = True) -> tuple[int, int]:
     """Put back the bars the export lost at a system's end and take out the
-    courtesy signatures it made into bars. Returns (inserted, removed)."""
+    courtesy signatures it made into bars. Returns (inserted, removed).
+    `insert=False` only takes out: for the export kept as a second read,
+    whose missing bars another step grafts by aligning it with the result
+    (a "?" bar there would be grafted as music the base lacks)."""
     tree = ET.parse(result_path)
     part = tree.getroot().find("part")
     if part is None:
         return 0, 0
     inserted, removed = fit_system_ends(part, page_systems(omr_path),
-                                        _bars_by_stack(omr_path, hbars or []))
+                                        _bars_by_stack(omr_path, hbars or []), insert)
     if inserted or removed:
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
     return inserted, removed
 
 
-def fit_system_ends(part, systems: list[dict], bars: dict[int, int]) -> tuple[int, int]:
+def fit_system_ends(part, systems: list[dict], bars: dict[int, int],
+                    insert: bool = True) -> tuple[int, int]:
     """`repair_bars` on a parsed part: `systems` from `page_systems`,
     `bars` the printed bars per stack ordinal (page map)."""
     measures = part.findall("measure")
@@ -215,7 +219,7 @@ def fit_system_ends(part, systems: list[dict], bars: dict[int, int]) -> tuple[in
             ordinal += 1
             if special == "CAUTIONARY":
                 # the page map saw a bar closed by a barline here
-                if printed == 1 and last is not None:
+                if insert and printed == 1 and last is not None:
                     at = list(part).index(last) + 1
                     filler = _filler(_bar_duration(measures, last), staves)
                     part.insert(at, filler)

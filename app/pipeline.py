@@ -656,7 +656,7 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path) -> Non
         # The export is read again below (bars it holds that the result
         # lacks are grafted back): it must not bring back what was cut.
         steps.run("system-end bars (export)", grand_staff.repair_bars, omr, aud,
-                  default=(0, 0))
+                  insert=False, default=(0, 0))
     fixed = steps.run("multirest count repair", fix_multirest_counts, work, result,
                       default=0)
     steps.note("multirest_counts", fixed, f"{fixed} multirest counts repaired")
