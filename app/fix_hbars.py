@@ -845,6 +845,18 @@ def courtesy_stacks(omr_path: Path) -> set[int]:
                                 and "right-barline" not in kinds)
                     if trailing or (il and width < SIGNATURE_STACK_MAX_IL * il):
                         out.add(ordinal + k)
+                for k, stack in enumerate(stacks[:len(measures)]):
+                    # A courtesy key after the system's last barline that
+                    # Audiveris did not mark CAUTIONARY: the last stack,
+                    # narrow, with a key and no barline closing it. A sharp
+                    # of the key read as a note does not make it a bar; a
+                    # bar always ends at a barline.
+                    kinds = {child.tag for child in measures[k]}
+                    width = float(stack.get("right")) - float(stack.get("left"))
+                    if (k == len(stacks) - 1 and k and "keys" in kinds
+                            and "right-barline" not in kinds
+                            and il and width < SIGNATURE_STACK_MAX_IL * il):
+                        out.add(ordinal + k)
                 ordinal += len(stacks)
     return out
 
@@ -987,6 +999,18 @@ def _silence_after(stack: int, hbars_by_stack: dict, stack_sounds: list[bool]) -
     return bars
 
 
+def _plain_silence_after(stack: int, hbars_by_stack: dict, stack_sounds: list[bool]) -> int:
+    """Silent bars the page prints right after the multirest at `stack`
+    that are bars of their own (a rest with "rit.", a fermata), up to the
+    next bar with music or the next multirest: one printed right after is
+    a rest of its own, matched by its own count, never these bars."""
+    bars, k = 0, stack + 1
+    while k < len(stack_sounds) and k not in hbars_by_stack and not stack_sounds[k]:
+        bars += 1
+        k += 1
+    return bars
+
+
 def reconcile(result_path: Path, hbars: list[dict],
               numbers: list[int],
               stack_sounds: list[bool] | None = None) -> tuple[int, int]:
@@ -1082,6 +1106,16 @@ def reconcile(result_path: Path, hbars: list[dict],
             used.add(start)
             assigned[start] = count
             _mark_multirest(measures[start], count)
+            # The export held the rest compressed (its marker counts fewer
+            # bars) and the silent bars the page prints right after it (a
+            # bar with "rit.", a fermata over a rest) follow the marker in
+            # the run, exactly that many: they are bars of their own, not
+            # part of a rest that came out short. What the rest lacks goes
+            # in before them.
+            if h["read"] and stack_sounds is not None and 0 < marked < count:
+                after = _plain_silence_after(h["stack"], hbars_by_stack, stack_sounds)
+                if after and length == marked + after:
+                    length = marked
             # The page shows one printed rest; every bar of it is a whole
             # bar of silence. An engine may have written a quarter rest
             # or a fermata there, and a renderer will not fold that into

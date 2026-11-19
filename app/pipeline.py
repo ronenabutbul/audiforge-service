@@ -639,6 +639,24 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path) -> Non
     from app.fix_multirests import fix as fix_multirest_counts
     from app.fix_structure import fix as fix_structure
 
+    from app import grand_staff
+    omr = project_file(work)
+    if omr is not None:
+        # meters first: they read the export's shape, one measure per stack
+        meters = steps.run("page time signatures", grand_staff.repair_times, omr, result,
+                           default=0)
+        steps.note("page_meters", meters, f"{meters} meter change(s) read off the page"
+                   if meters else None)
+        added, dropped = steps.run("system-end bars", grand_staff.repair_bars, omr, result,
+                                   default=(0, 0))
+        steps.note("system_end_bars", [added, dropped], f"system ends: {added} lost "
+                   f"bar(s) put back, {dropped} courtesy signature(s) taken out"
+                   if added or dropped else None)
+        steps.run("system keys", grand_staff.repair_keys, omr, result, default=0)
+        # The export is read again below (bars it holds that the result
+        # lacks are grafted back): it must not bring back what was cut.
+        steps.run("system-end bars (export)", grand_staff.repair_bars, omr, aud,
+                  insert=False, default=(0, 0))
     fixed = steps.run("multirest count repair", fix_multirest_counts, work, result,
                       default=0)
     steps.note("multirest_counts", fixed, f"{fixed} multirest counts repaired")
