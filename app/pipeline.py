@@ -747,6 +747,15 @@ def finish(work: Path, homr: Path | None, audiveris: Path | None, result: Path,
     # each engine page's first measure is marked, so marks can be checked
     # against their own page; the mark is taken off at the end
     steps.run("page starts", page_ink.mark_page_starts, result, default=0)
+    from app import cross_staff
+    if choice.base == "audiveris":
+        omr = project_file(work)
+        steps.run("empty bars from project", cross_staff.write_empty_bars_from_project,
+                  result, omr, default=0)
+        steps.run("8va brackets", cross_staff.place_ottavas, result, omr, default=0)
+        steps.run("misread clefs", cross_staff.drop_misread_baritone_clefs, result, default=0)
+        steps.run("empty staves from homr", cross_staff.fill_empty_staves_from_homr,
+                  result, homr, default=0)
 
     # homr wins on notes; Audiveris reads text, dynamics and volta
     # brackets homr cannot. Graft those in instead of discarding them.
@@ -797,6 +806,7 @@ def finish(work: Path, homr: Path | None, audiveris: Path | None, result: Path,
 
     # Last, once every bar is in place: homr writes no beams, and a page
     # of flagged eighths reads nothing like the beamed one it came from.
+    steps.run("8va words", cross_staff.drop_words_under_ottavas, result, default=0)
     phantom = steps.run("phantom clef cleanup", postprocess.drop_phantom_clef_changes,
                         result, default=0)
     beamed = steps.run("beaming", postprocess.beam_by_beat, result, default=0)
