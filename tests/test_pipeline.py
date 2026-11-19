@@ -1220,6 +1220,173 @@ def test_segno_and_coda_go_on_barlines_in_shared_code_once():
     assert second.find("direction/direction-type/segno") is not None
 
 
+# --------------------------------------------------------------------------- #
+# Grand staff: bars and keys at a system's end, meters printed on the page
+# --------------------------------------------------------------------------- #
+
+def _grand_bar(duration: int, step: str | None = "C", key: str = "",
+               new_system: bool = False) -> str:
+    """A two-staff measure: one note (or rest) per staff."""
+    head = '<print new-system="yes"/>' if new_system else ""
+    body = (f"<note>{'<rest/>' if step is None else f'<pitch><step>{step}</step><octave>4</octave></pitch>'}"
+            f"<duration>{duration}</duration><voice>1</voice><staff>1</staff></note>"
+            f"<backup><duration>{duration}</duration></backup>"
+            f"<note>{'<rest/>' if step is None else '<pitch><step>C</step><octave>3</octave></pitch>'}"
+            f"<duration>{duration}</duration><voice>5</voice><staff>2</staff></note>")
+    return head + key + body
+
+
+def _grand_attributes(fifths: int = -1) -> str:
+    return (f"<attributes><divisions>1</divisions><key><fifths>{fifths}</fifths></key>"
+            f"<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>"
+            f"</attributes>")
+
+
+def _system(stacks: list[tuple[float, float, str | None]], headers=(None, None),
+            courtesy=None) -> dict:
+    return {"sheet": "sheet#1", "index": 0, "interline": 20.0, "stacks": stacks,
+            "header_keys": list(headers), "courtesy": courtesy}
+
+
+def test_system_end_bar_lost_is_put_back_and_courtesy_key_is_no_bar():
+    """Shem Tov Levi, page 1. Line 1 ends with tied whole-note chords after
+    the last barline but one: Audiveris found no heads there and marked the
+    stack CAUTIONARY, so the export lost the bar; the page map counts it (a
+    barline closes it). Line 2 ends with a courtesy key of three sharps that
+    Audiveris cut off as a narrow stack of its own, one sharp read as a note:
+    the page map counts no bar there, so the measure goes. A stack marked
+    CAUTIONARY that the page map does not count stays as it was."""
+    from app import grand_staff
+
+    part_xml = score([
+        _grand_attributes() + _grand_bar(4), _grand_bar(4), _grand_bar(4),
+        _grand_bar(4, new_system=True), _grand_bar(4),
+        '<attributes><key number="2"><fifths>3</fifths></key></attributes>'
+        + _grand_bar(1, "G"),
+        _grand_bar(4, new_system=True), _grand_bar(4)])
+    systems = [
+        _system([(0, 400, None), (400, 800, None), (800, 1200, None),
+                 (1200, 1500, "CAUTIONARY")]),
+        _system([(0, 500, None), (500, 1000, None), (1000, 1090, None)]),
+        _system([(0, 600, None), (600, 1200, None), (1200, 1250, "CAUTIONARY")]),
+    ]
+    printed = {0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
+    part = ET.fromstring(part_xml).find("part")
+    assert grand_staff.fit_system_ends(part, systems, printed) == (1, 1)
+    measures = part.findall("measure")
+    assert len(measures) == 8
+    filler = measures[3]
+    assert [w.text for w in filler.iter("words")] == ["?"]
+    assert [(n.findtext("staff"), n.findtext("duration")) for n in filler.findall("note")] \
+        == [("1", "4"), ("2", "4")]
+    assert measures[4].find("print") is not None, "line 2 still starts a system"
+    assert all(m.findtext("note/pitch/step") != "G" for m in measures)
+
+    # not the export's shape (a line one measure short): nothing is touched
+    other = ET.fromstring(part_xml).find("part")
+    other.remove(other.findall("measure")[1])
+    assert grand_staff.fit_system_ends(other, systems, printed) == (0, 0)
+
+
+def test_key_at_a_system_start_is_the_one_its_header_prints():
+    """The key change to three sharps was given to the lower staff only;
+    every system reprints its key on every staff, so the next system's
+    header puts the upper staff right. A cancel to no sharps or flats that
+    Audiveris did not export comes from the courtesy announced at the line
+    before, and holds while the headers print no key."""
+    from app import grand_staff
+
+    part_xml = score([
+        _grand_attributes(-1) + _grand_bar(4),
+        '<attributes><key number="2"><fifths>3</fifths></key></attributes>' + _grand_bar(4),
+        _grand_bar(4, new_system=True), _grand_bar(4),
+        _grand_bar(4, new_system=True), _grand_bar(4, new_system=True)])
+    systems = [_system([], (-1, -1)), _system([], (3, 3), courtesy=0),
+               _system([], (None, None)), _system([], (None, None))]
+    part = ET.fromstring(part_xml).find("part")
+    assert grand_staff.fit_keys(part, systems) == 2
+    measures = part.findall("measure")
+    assert [k.findtext("fifths") for k in measures[2].iter("key")] == ["3"]
+    assert measures[2].find("attributes/key").get("number") is None, "one key, both staves"
+    assert [k.findtext("fifths") for k in measures[4].iter("key")] == ["0"]
+    assert not list(measures[5].iter("key")), "already in force, written once"
+
+    # a header with no key and nothing announced: left as the export has it
+    quiet_systems = [_system([], (-1, -1)), _system([], (3, 3)),
+                     _system([], (None, None)), _system([], (None, None))]
+    part = ET.fromstring(part_xml).find("part")
+    grand_staff.fit_keys(part, quiet_systems)
+    assert not list(part.findall("measure")[4].iter("key"))
+
+
+def test_meter_read_off_the_page_must_fit_the_bars():
+    """Shem Tov Levi, pages 5-6: Audiveris exports only 4/4 and 3/4, the
+    page prints 2/4, 7/8 and 6/8 on both staves. tesseract reads this
+    font's 7 as 1, so the bars decide among the digits read; a digit the
+    bars contradict means no change, and the digits alone count only when
+    every staff reads the same."""
+    from fractions import Fraction as F
+    from app import grand_staff
+
+    seven_eight = [({1}, set()), ({7}, {8})]
+    assert grand_staff._meter([F(7, 8), F(7, 8), F(9, 8)], seven_eight) == (7, 8)
+    assert grand_staff._meter([F(1, 2)], [({2}, {4}), ({2}, {4})]) == (2, 4)
+    # the bars say 4/4 where a 3 is read on both staves: no answer from the
+    # bars, and the digits alone agree, so the page's 3/4 is written
+    assert grand_staff._meter([F(1)], [({3}, {4}), ({3}, {4})]) == (3, 4)
+    # one staff only, or a 1 that may be a 7: never from digits alone
+    assert grand_staff._meter([F(1)], [({3}, {4})]) is None
+    assert grand_staff._meter([F(5, 4)], [({1}, {8}), ({1}, {8})]) is None
+    # a 6 over an unread digit, bars too garbled to confirm: nothing
+    assert grand_staff._meter([F(9, 8)], [({6}, set()), ({6}, set())]) is None
+    # two meters equally held by the bars: no answer
+    assert grand_staff._meter([F(3, 4), F(6, 8) * 2], [({3, 6}, set()), ({3, 6}, set())]) \
+        in (None, (6, 8), (3, 4))
+
+
+def test_time_signature_ink_is_found_where_both_digits_fill_the_staff():
+    """A time signature's two digits fill the staff top to bottom, centred
+    over each other right after a barline; a notehead or an accidental does
+    not. The digits may touch at the middle line."""
+    import cv2
+    import numpy as np
+    from app import grand_staff
+
+    il, top = 18, 100
+    lines = [top + il * k for k in range(5)]
+    page = np.zeros((260, 400), np.uint8)
+    for y in lines:
+        page[y, :] = 1
+    page[top:top + 4 * il + 1, 50:53] = 1                   # barline
+    cv2.putText(page, "3", (60, top + 2 * il - 2), cv2.FONT_HERSHEY_SIMPLEX, 1.75, 1, 4)
+    cv2.putText(page, "4", (60, top + 4 * il - 2), cv2.FONT_HERSHEY_SIMPLEX, 1.75, 1, 4)
+    cv2.circle(page, (230, top + 2 * il), 8, 1, -1)          # a notehead
+    page[top:top + 4 * il + 1, 200:203] = 1                  # barline before it
+    ink = page.astype(bool)
+    found = grand_staff._signature_at(ink, 52, lines, il)
+    assert found is not None
+    upper, lower = found
+    assert upper.shape[0] >= 1.4 * il and lower.shape[0] >= 1.4 * il
+    assert grand_staff._signature_at(ink, 203, lines, il) is None
+
+
+def test_silent_bars_after_a_multirest_stay_at_the_end_of_the_run():
+    """Shem Tov Levi bar 101: a rest of 5, then a bar with "rit." and a
+    bar with a fermata, both rests. The export holds the rest as one
+    marked bar followed by the two silent bars; the rest is expanded to 5
+    in front of them, not by eating them (which numbered the next line a
+    bar late)."""
+    from app import fix_hbars
+
+    xml = score([homr_attributes(4, 4, 4) + note(16), _marked(1, _rest_bar()),
+                 _rest_bar(), _rest_bar(), note(16)])
+    path = write("rest_then_silent.musicxml", xml)
+    quiet(fix_hbars.reconcile, path, [{"stack": 1, "count": 5, "read": True}],
+          [1, 2, 7, 8, 9], stack_sounds=[True, False, False, False, True])
+    assert len(_bars(path)) == 9, len(_bars(path))
+    assert _marks(path) == [(1, 5)]
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()

@@ -845,6 +845,18 @@ def courtesy_stacks(omr_path: Path) -> set[int]:
                                 and "right-barline" not in kinds)
                     if trailing or (il and width < SIGNATURE_STACK_MAX_IL * il):
                         out.add(ordinal + k)
+                for k, stack in enumerate(stacks[:len(measures)]):
+                    # A courtesy key after the system's last barline that
+                    # Audiveris did not mark CAUTIONARY: the last stack,
+                    # narrow, with a key and no barline closing it. A sharp
+                    # of the key read as a note does not make it a bar; a
+                    # bar always ends at a barline.
+                    kinds = {child.tag for child in measures[k]}
+                    width = float(stack.get("right")) - float(stack.get("left"))
+                    if (k == len(stacks) - 1 and k and "keys" in kinds
+                            and "right-barline" not in kinds
+                            and il and width < SIGNATURE_STACK_MAX_IL * il):
+                        out.add(ordinal + k)
                 ordinal += len(stacks)
     return out
 
@@ -1082,6 +1094,15 @@ def reconcile(result_path: Path, hbars: list[dict],
             used.add(start)
             assigned[start] = count
             _mark_multirest(measures[start], count)
+            # The silent bars the page prints right after the rest (a bar
+            # with "rit.", a fermata over a rest) are in the run too, at
+            # its end; they are bars of their own, not part of a rest that
+            # came out short. The rest's own bars are what is left before
+            # them, and what it lacks goes in there.
+            if h["read"] and stack_sounds is not None:
+                after = _silence_after(h["stack"], hbars_by_stack, stack_sounds)
+                if after and after < length < count + after:
+                    length -= after
             # The page shows one printed rest; every bar of it is a whole
             # bar of silence. An engine may have written a quarter rest
             # or a fermata there, and a renderer will not fold that into
