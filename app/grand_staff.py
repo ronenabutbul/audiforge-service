@@ -471,9 +471,10 @@ def _signature_blob(ink, x0: int, x1: int, lines: list[float], il: float):
     return halves[0], halves[1], x0 + (first + last) / 2
 
 
-def _signature_at(ink, x: float, lines: list[float], il: float):
+def _signature_at(ink, x: float, lines: list[float], il: float, span: bool = False):
     """(upper digit, lower digit) ink of a time signature printed on a
-    staff right after x, or None."""
+    staff right after x, or None. With `span`, the glyph's first and last
+    page columns follow."""
     x0, x1 = int(x + 0.15 * il), int(x + (SIGNATURE_REACH_IL + DIGIT_W_IL[1]) * il)
     found = _signature_blob(ink, x0, x1, lines, il)
     if found is None:
@@ -481,16 +482,82 @@ def _signature_at(ink, x: float, lines: list[float], il: float):
     upper, lower, cx = found
     if cx - x > (SIGNATURE_REACH_IL + DIGIT_W_IL[1] / 2) * il:
         return None
+    if span:
+        half = (upper.shape[1] - 1) / 2
+        return upper, lower, (cx - half, cx + half)
     return upper, lower
 
 
 def time_signatures_on_page(omr_path: Path) -> list[list[tuple | None]]:
     """Per system, per stack: for a time signature that opens the stack on
     EVERY staff of the system, one (numerators, denominators) pair per
-    staff, the digits tesseract reads in it (either set may be empty);
-    None where there is none. A signature is printed on each staff of a
+    staff, the digits tesseract reads in it (either set may be empty, and
+    each carries the votes of every size read, see `_ocr_digit`); None
+    where there is none. A signature is printed on each staff of a
     system; digit-sized shapes on one staff only are a note, an accidental
     or a rest."""
+    return _read_signatures(_signature_ink(omr_path))
+
+
+# Two digit glyphs are the same printed digit when their shapes, scaled to
+# one size, overlap this much (intersection over union). Different digits
+# of one font stay far below it (a 6 and an 8 of a handwritten font: 0.8).
+SAME_DIGIT_IOU = 0.9
+SAME_DIGIT_ASPECT = 0.15
+
+
+def _digit_shape(blob):
+    import cv2
+    import numpy as np
+    return cv2.resize(blob.astype(np.float32), (16, 24), interpolation=cv2.INTER_AREA) > 0.5
+
+
+def _same_digit(a, b) -> bool:
+    ra, rb = a.shape[1] / a.shape[0], b.shape[1] / b.shape[0]
+    if abs(ra - rb) > SAME_DIGIT_ASPECT * max(ra, rb):
+        return False
+    sa, sb = _digit_shape(a), _digit_shape(b)
+    return (sa & sb).sum() >= SAME_DIGIT_IOU * max((sa | sb).sum(), 1)
+
+
+def _read_signatures(ink_rows) -> list[list]:
+    """Digits read in each signature found (`_signature_ink`): per system,
+    per stack, None or one (upper digits, lower digits) per staff.
+
+    A piece prints a digit the same way every time. tesseract reads one
+    print of it and not another (this handwritten 8 under a 7 or a 6,
+    almost never), so a digit read as nothing takes the reading of the
+    glyphs that look the same elsewhere in the piece, when those that were
+    read all agree."""
+    glyphs = [g for row in ink_rows for found in row if found
+              for up, low, _ in found for g in (up, low)]
+    reads = [_ocr_digit(g) for g in glyphs]
+    filled = []
+    for g, read in zip(glyphs, reads):
+        if read:
+            filled.append(read)
+            continue
+        alike = {frozenset(r) for h, r in zip(glyphs, reads)
+                 if r and h is not g and _same_digit(g, h)}
+        filled.append(set(next(iter(alike))) if len(alike) == 1 else set())
+    out, k = [], 0
+    for row in ink_rows:
+        out_row = []
+        for found in row:
+            if found is None:
+                out_row.append(None)
+                continue
+            out_row.append([(filled[k + 2 * n], filled[k + 2 * n + 1])
+                            for n in range(len(found))])
+            k += 2 * len(found)
+        out.append(out_row)
+    return out
+
+
+def _signature_ink(omr_path: Path) -> list[list[list | None]]:
+    """Per system, per stack: one (upper ink, lower ink, (first column,
+    last column)) per staff for a time signature that opens the stack on
+    every staff, else None."""
     import io
     import numpy as np
     from PIL import Image
@@ -524,13 +591,9 @@ def time_signatures_on_page(omr_path: Path) -> list[list[tuple | None]]:
                                 start -= 2.6 * il
                         ys = [float(l.find("point").get("y"))
                               for l in st.findall("lines/line")]
-                        found.append(_signature_at(ink, start, ys, il)
+                        found.append(_signature_at(ink, start, ys, il, span=True)
                                      if il else None)
-                    if not all(found):
-                        row.append(None)
-                        continue
-                    row.append([(_ocr_digit(up), _ocr_digit(low))
-                                for up, low in found])
+                    row.append(found if all(found) else None)
                 out.append(row)
     return out
 
@@ -647,6 +710,91 @@ def _signature_starts(systems, found) -> dict[int, list[tuple[set, set]]]:
     return starts
 
 
+def _onsets(measure):
+    """(element, onset in divisions) for every note, in file order."""
+    now = last = 0
+    for el in measure:
+        if el.tag == "note":
+            if el.find("chord") is None:
+                last = now
+                if el.find("grace") is None:
+                    now += int(el.findtext("duration") or 0)
+            yield el, last
+        elif el.tag == "backup":
+            now -= int(el.findtext("duration") or 0)
+        elif el.tag == "forward":
+            now += int(el.findtext("duration") or 0)
+
+
+def _drop_signature_heads(systems, ink_rows, measures) -> int:
+    """Take out the notes Audiveris read in a time signature's digits.
+
+    A mid-piece signature Audiveris does not recognise is two round
+    glyphs filling the staff, and it reads their loops as void heads: a
+    half-note chord at the bar's start on every staff, that the page does
+    not have. A note is one of them when its head (the export's default-x,
+    tenths from the bar's left) starts inside the columns of the signature
+    found on its staff, and every note of its chord does; the chord opens
+    its voice. Its time is taken off the voice (the backup after it).
+    Returns notes taken out."""
+    dropped = 0
+    index = 0
+    for sy, row in zip(systems, ink_rows):
+        il = sy["interline"]
+        for (left, _, special), found in zip(sy["stacks"], row):
+            if special == "CAUTIONARY":
+                continue
+            if found is not None and index < len(measures) and il:
+                dropped += _drop_heads_in(measures[index], left, [f[2] for f in found], il)
+            index += 1
+    return dropped
+
+
+def _drop_heads_in(measure, left: float, spans: list[tuple[float, float]], il: float) -> int:
+    def inside(note) -> bool:
+        try:
+            staff = int(note.findtext("staff") or 1)
+            x = left + float(note.get("default-x")) * il / 10
+        except (TypeError, ValueError):
+            return False
+        if not 1 <= staff <= len(spans) or note.find("pitch") is None:
+            return False
+        first, last = spans[staff - 1]
+        return first - 0.5 * il <= x <= last
+
+    onsets = list(_onsets(measure))
+    groups: list[list] = []
+    for note, onset in onsets:
+        if note.find("chord") is None:
+            groups.append([(note, onset)])
+        elif groups:
+            groups[-1].append((note, onset))
+    dropped = 0
+    for group in groups:
+        head, onset = group[0]
+        if onset != 0 or head.find("grace") is not None:
+            continue
+        if not all(inside(n) for n, _ in group):
+            continue
+        duration = int(head.findtext("duration") or 0)
+        children = list(measure)
+        after = children[children.index(group[-1][0]) + 1:]
+        for n, _ in group:
+            measure.remove(n)
+            dropped += 1
+        for el in after:
+            if el.tag == "note" and el.find("chord") is None:
+                continue
+            if el.tag == "backup":
+                left_over = int(el.findtext("duration") or 0) - duration
+                if left_over > 0:
+                    el.find("duration").text = str(left_over)
+                else:
+                    measure.remove(el)
+                break
+    return dropped
+
+
 def _fit_rest(measure, meter: tuple[int, int, int]) -> None:
     """A bar of rest only fills the meter now in force: each staff's one
     rest lasts the whole bar."""
@@ -674,7 +822,9 @@ def repair_times(omr_path: Path, result_path: Path) -> int:
     measures = part.findall("measure")
     if not _shape_matches(systems, _lines(measures)):
         return 0
-    starts = _signature_starts(systems, time_signatures_on_page(omr_path))
+    ink = _signature_ink(omr_path)
+    dropped = _drop_signature_heads(systems, ink, measures)
+    starts = _signature_starts(systems, _read_signatures(ink))
     in_force = _meters_in_force(measures)
     order = sorted(i for i in starts if i < len(measures))
     written = 0
@@ -691,6 +841,36 @@ def repair_times(omr_path: Path, result_path: Path) -> int:
             if _rest_only(measures[j]):
                 _fit_rest(measures[j], in_force[j])
         written += 1
-    if written:
+    if written or dropped:
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
     return written
+
+
+def drop_doubled_bar_rests(result_path: Path) -> int:
+    """Take out a whole-bar rest that repeats the one just before it.
+
+    Where a staff of a grand staff holds a one-bar repeat sign (simile),
+    Audiveris writes the other staff's whole-bar rest twice in a row, in
+    the same voice with no backup between, around the <measure-repeat> it
+    opens: that staff then runs two bars long. The second rest goes; the
+    attributes between them stay. Returns rests taken out."""
+    tree = ET.parse(result_path)
+    removed = 0
+    for measure in tree.getroot().iter("measure"):
+        before = None
+        for el in list(measure):
+            if el.tag == "note":
+                rest = el.find("rest")
+                key = ((el.findtext("staff") or "1").strip(), (el.findtext("voice") or "1").strip())
+                whole = rest is not None and rest.get("measure") == "yes" \
+                    and el.find("chord") is None
+                if whole and before == key:
+                    measure.remove(el)
+                    removed += 1
+                    continue
+                before = key if whole else None
+            elif el.tag in ("backup", "forward"):
+                before = None
+    if removed:
+        tree.write(result_path, encoding="UTF-8", xml_declaration=True)
+    return removed

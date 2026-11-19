@@ -630,7 +630,8 @@ class _Steps:
             self.say(message)
 
 
-def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path) -> None:
+def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path,
+                      homr: Path | None = None) -> None:
     """Put back what the engines dropped, read from the Audiveris project
     file and the page itself, whichever engine the notes came from:
     multirest counts, missed multirests, bars one engine skipped, rehearsal
@@ -647,11 +648,16 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path) -> Non
                            default=0)
         steps.note("page_meters", meters, f"{meters} meter change(s) read off the page"
                    if meters else None)
+        steps.run("doubled bar rests", grand_staff.drop_doubled_bar_rests, result, default=0)
         added, dropped = steps.run("system-end bars", grand_staff.repair_bars, omr, result,
                                    default=(0, 0))
         steps.note("system_end_bars", [added, dropped], f"system ends: {added} lost "
                    f"bar(s) put back, {dropped} courtesy signature(s) taken out"
                    if added or dropped else None)
+        if added:
+            from app import cross_staff
+            steps.run("lost bars from homr", cross_staff.fill_lost_bars_from_homr,
+                      result, homr, default=0)
         steps.run("system keys", grand_staff.repair_keys, omr, result, default=0)
         # The export is read again below (bars it holds that the result
         # lacks are grafted back): it must not bring back what was cut.
@@ -770,6 +776,7 @@ def finish(work: Path, homr: Path | None, audiveris: Path | None, result: Path,
         omr = project_file(work)
         steps.run("empty bars from project", cross_staff.write_empty_bars_from_project,
                   result, omr, default=0)
+        steps.run("ledger-line dots", cross_staff.drop_ledger_dots, result, omr, default=0)
         steps.run("8va brackets", cross_staff.place_ottavas, result, omr, default=0)
         steps.run("misread clefs", cross_staff.drop_misread_baritone_clefs, result, default=0)
         steps.run("empty staves from homr", cross_staff.fill_empty_staves_from_homr,
@@ -799,7 +806,7 @@ def finish(work: Path, homr: Path | None, audiveris: Path | None, result: Path,
         steps.note("time_symbols", stamped, f"{stamped} time signatures stamped C/cut")
 
     if audiveris is not None:
-        _repair_structure(steps, work, result, audiveris)
+        _repair_structure(steps, work, result, audiveris, homr)
     else:
         steps.warn("Audiveris produced no score: homr stands alone, with no "
                    "structure repair (multirest counts, skipped bars, marks "

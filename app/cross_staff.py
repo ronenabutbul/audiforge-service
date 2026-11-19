@@ -343,7 +343,7 @@ _BEAM_TYPES = {1: "eighth", 2: "16th", 3: "32nd", 4: "64th"}
 _ALTER_SHAPES = {"SHARP": 1, "FLAT": -1, "NATURAL": 0, "DOUBLE_SHARP": 2, "DOUBLE_FLAT": -2}
 
 
-def _bar_chords(ps: _ProjectSystem, k: int):
+def _bar_chords(ps: _ProjectSystem, k: int, stub_dots: set[str] = frozenset()):
     """The chords of project bar `k` as (x, staff, [(pitch, head)], beams,
     beam group id), or None when the bar holds anything this rule does not
     read: a rest, a void head, a dot, a chord with no beam, two chords at
@@ -354,7 +354,7 @@ def _bar_chords(ps: _ProjectSystem, k: int):
         b = e.find("bounds")
         if b is None or not left <= float(b.get("x")) < right:
             continue
-        if e.tag in ("augmentation-dot", "flag"):
+        if e.tag == "flag" or (e.tag == "augmentation-dot" and e.get("id") not in stub_dots):
             return None
         if e.tag == "rest" and not _off_staff(e):
             return None
@@ -502,10 +502,14 @@ def write_empty_bars_from_project(result_path: Path, omr_path: Path | None) -> i
     clefs, fifths, divisions = (_clefs_by_measure(part), _fifths_by_measure(part),
                                 _divisions_by_measure(part))
     written = 0
+    ink_of: dict[str, object] = {}
     for measures, ps in _paired_systems(root, Path(omr_path)):
         for k, measure in enumerate(measures):
             if any(n.find("pitch") is not None or n.find("unpitched") is not None
                    for n in measure.findall("note")):
+                written += _complete_cut_bar(measure, ps, k, clefs[id(measure)],
+                                             fifths[id(measure)], divisions[id(measure)],
+                                             omr_path, ink_of)
                 continue
             chords = _bar_chords(ps, k)
             if not chords:
@@ -518,6 +522,253 @@ def write_empty_bars_from_project(result_path: Path, omr_path: Path | None) -> i
     if written:
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
     return written
+
+
+def _sounding(measure) -> list[tuple[str, str, str]]:
+    """(staff, step, octave) of every note that is not a rest or a grace,
+    in file order."""
+    return [(_note_staff(n), n.findtext("pitch/step"), n.findtext("pitch/octave"))
+            for n in measure.findall("note")
+            if n.find("pitch") is not None and n.find("grace") is None]
+
+
+def _complete_cut_bar(measure, ps: _ProjectSystem, k: int, clefs: dict, fifths: int,
+                      divisions: int, omr_path: Path, ink_of: dict) -> int:
+    """Rewrite from the project a bar the export cut short.
+
+    When a bar's beamed run is longer than the meter, Audiveris exports
+    the notes that fit and drops the rest, though its project still holds
+    every head. The bar is rewritten from the project (as an empty bar
+    is, `write_empty_bars_from_project`) only when every chord of it reads
+    under that rule (augmentation dots that are ledger-line ends,
+    `_ledger_dot`, do not count) and the export's notes are, staff, step
+    and octave in order, exactly the project's first notes: the export is
+    the project's read with its end cut off. Returns notes written."""
+    dots = [e for e in ps.inters.values() if e.tag == "augmentation-dot"
+            and _bounds(e) and ps.stacks[k][0] <= _bounds(e)[0] < ps.stacks[k][1]]
+    stubs: set[str] = set()
+    if dots:
+        if ps.sheet not in ink_of:
+            import io
+
+            import numpy as np
+            from PIL import Image
+            with zipfile.ZipFile(omr_path) as archive:
+                ink_of[ps.sheet] = np.asarray(Image.open(io.BytesIO(
+                    archive.read(f"{ps.sheet}/BINARY.png"))).convert("L")) < 128
+        ink = ink_of[ps.sheet]
+        for dot in dots:
+            heads = [h for h in ps.linked(dot.get("id"), "augmentation") if h.tag == "head"]
+            if heads and all(_ledger_dot(ps, ink, dot, h) for h in heads) \
+                    and not _printed_dot_near(ps, ink, heads):
+                stubs.add(dot.get("id"))
+        if len(stubs) != len(dots):
+            return 0
+    chords = _bar_chords(ps, k, stubs)
+    if not chords:
+        return 0
+    draft = ET.Element("measure")
+    if not _write_bar(draft, ps, k, chords, clefs, fifths, divisions):
+        return 0
+    have, full = _sounding(measure), _sounding(draft)
+    if not have or len(have) >= len(full) or full[:len(have)] != have:
+        return 0
+    if any(n.find("rest") is not None or n.find("grace") is not None
+           for n in measure.findall("note")):
+        return 0
+    # a direction (a dynamic, a word) keeps its place: before the first
+    # note that sounds at or after the time it stood at
+    placed, now = [], 0
+    for el in list(measure):
+        if el.tag == "note":
+            if el.find("chord") is None:
+                now += _duration(el)
+        elif el.tag == "backup":
+            now -= _duration(el)
+        elif el.tag == "forward":
+            now += _duration(el)
+        elif el.tag == "direction":
+            placed.append((now, el))
+            continue
+        else:
+            continue
+        measure.remove(el)
+    for _, el in placed:
+        measure.remove(el)
+    written = _write_bar(measure, ps, k, chords, clefs, fifths, divisions)
+    onsets = list(_timeline(measure))
+    for when, el in placed:
+        at = next((n for n, onset in onsets if n.tag == "note" and onset >= when
+                   and n.find("chord") is None), None)
+        children = list(measure)
+        measure.insert(children.index(at) if at is not None else len(children), el)
+    return written
+
+
+# --------------------------------------------------------------------------- #
+# Augmentation dots that are the end of a ledger line
+# --------------------------------------------------------------------------- #
+
+# A dot on a line row: its centre within this share of a step (half a
+# space) of a staff line or ledger line position.
+LEDGER_DOT_ROW = 0.15
+# A printed dot near a head: a blob this size (interlines) in the space
+# right of it, at most DOT_REACH_IL from the head.
+DOT_SIZE_IL = (0.2, 0.9)
+DOT_REACH_IL = 1.6
+
+
+def _bounds(inter) -> tuple[float, float, float, float] | None:
+    b = inter.find("bounds")
+    if b is None:
+        return None
+    return tuple(float(b.get(k)) for k in ("x", "y", "w", "h"))
+
+
+def _ledger_dot(ps: _ProjectSystem, ink, dot, head) -> bool:
+    """A dot Audiveris read in the end of the ledger line a head sits on.
+
+    A head on a ledger line in this kind of hand has its ledger stick out
+    right of it; Audiveris takes the stub for an augmentation dot. The
+    stub lies on a line row (a dot is printed in a space), and a solid
+    row of ink runs from the head's right edge to the dot's middle."""
+    db, hb = _bounds(dot), _bounds(head)
+    staff = ps.staff_number(dot)
+    if db is None or hb is None or staff is None or staff > len(ps.staff_tops):
+        return False
+    step = ps.il / 2
+    row = (db[1] + db[3] / 2 - ps.staff_tops[staff - 1]) / step
+    if abs(row / 2 - round(row / 2)) * 2 > LEDGER_DOT_ROW:
+        return False
+    x0, x1 = int(hb[0] + hb[2] - 2), int(db[0] + db[2] / 2)
+    if x1 <= x0:
+        return True
+    return any(ink[y, x0:x1 + 1].all() for y in range(int(db[1]), int(db[1] + db[3])))
+
+
+def _printed_dot_near(ps: _ProjectSystem, ink, heads) -> bool:
+    """A separate dot-sized blob in the space right of one of `heads`."""
+    import cv2
+    import numpy as np
+    il = ps.il
+    for head in heads:
+        hb = _bounds(head)
+        if hb is None:
+            continue
+        x0, x1 = int(hb[0] + hb[2]), int(hb[0] + hb[2] + DOT_REACH_IL * il)
+        y0, y1 = int(hb[1] - 0.6 * il), int(hb[1] + hb[3] + 0.6 * il)
+        window = ink[max(y0, 0):y1, max(x0, 0):x1].astype(np.uint8)
+        if not window.size:
+            continue
+        n, _, stats, _ = cv2.connectedComponentsWithStats(window, connectivity=8)
+        for x, y, w, h, area in stats[1:]:
+            inside = x > 0 and y > 0 and x + w < window.shape[1] and y + h < window.shape[0]
+            if (inside and DOT_SIZE_IL[0] * il <= w <= DOT_SIZE_IL[1] * il
+                    and DOT_SIZE_IL[0] * il <= h <= DOT_SIZE_IL[1] * il
+                    and area >= 0.4 * w * h):
+                return True
+    return False
+
+
+def _false_dot_heads(ps: _ProjectSystem, ink) -> set[str]:
+    """Heads whose only augmentation dots are ledger stubs, with no
+    printed dot right of the head."""
+    dotted: dict[str, list[bool]] = {}
+    for dot in ps.inters.values():
+        if dot.tag != "augmentation-dot":
+            continue
+        for head in ps.linked(dot.get("id"), "augmentation"):
+            if head.tag == "head":
+                dotted.setdefault(head.get("id"), []).append(_ledger_dot(ps, ink, dot, head))
+    return {h for h, stubs in dotted.items()
+            if all(stubs) and not _printed_dot_near(ps, ink, [ps.inters[h]])}
+
+
+def drop_ledger_dots(result_path: Path, omr_path: Path | None) -> int:
+    """Take off the augmentation dot Audiveris read in the end of a ledger
+    line (`_ledger_dot`) from the notes it exported with it.
+
+    A chord loses its dot when every head of it on the project's page at
+    that place carries only stub dots and no printed dot sits right of
+    any of them. The note keeps its type and loses a third of its
+    duration; the voice's backup after it shrinks to match. Used only on
+    systems the export and the project pair exactly. Returns chords
+    changed."""
+    if omr_path is None or not Path(omr_path).exists():
+        return 0
+    import io
+
+    import numpy as np
+    from PIL import Image
+    tree = ET.parse(result_path)
+    root = tree.getroot()
+    if len(root.findall("part")) != 1:
+        return 0
+    changed = 0
+    ink_of: dict[str, object] = {}
+    with zipfile.ZipFile(omr_path) as archive:
+        for measures, ps in _paired_systems(root, Path(omr_path)):
+            if not any(e.tag == "augmentation-dot" for e in ps.inters.values()):
+                continue
+            if ps.sheet not in ink_of:
+                ink_of[ps.sheet] = np.asarray(Image.open(io.BytesIO(
+                    archive.read(f"{ps.sheet}/BINARY.png"))).convert("L")) < 128
+            ink = ink_of[ps.sheet]
+            false_heads = _false_dot_heads(ps, ink)
+            if not false_heads:
+                continue
+            heads = [e for e in ps.inters.values() if e.tag == "head"]
+            for k, measure in enumerate(measures):
+                changed += _undot(measure, ps, k, heads, false_heads)
+    if changed:
+        tree.write(result_path, encoding="UTF-8", xml_declaration=True)
+    return changed
+
+
+def _undot(measure, ps: _ProjectSystem, k: int, heads, false_heads: set[str]) -> int:
+    left = ps.stacks[k][0]
+    tenth = ps.il / 10
+    children = list(measure)
+    changed = 0
+    groups: list[list] = []
+    for el in children:
+        if el.tag == "note":
+            if el.find("chord") is not None and groups:
+                groups[-1].append(el)
+            else:
+                groups.append([el])
+    for group in groups:
+        first = group[0]
+        if first.find("dot") is None or first.find("grace") is not None:
+            continue
+        try:
+            x = left + float(first.get("default-x")) * tenth
+        except (TypeError, ValueError):
+            continue
+        staff = int(_note_staff(first))
+        at = [h for h in heads if ps.staff_number(h) == staff
+              and _bounds(h)[0] - 0.5 * ps.il <= x <= _bounds(h)[0] + _bounds(h)[2] + 0.5 * ps.il]
+        dotted = [h for h in at if ps.linked(h.get("id"), "augmentation<")]
+        if not dotted or any(h.get("id") not in false_heads for h in dotted):
+            continue
+        duration = _duration(first)
+        if duration % 3:
+            continue
+        cut = duration // 3
+        for note in group:
+            dots = note.findall("dot")
+            note.remove(dots[-1])
+            d = note.find("duration")
+            if d is not None:
+                d.text = str(_duration(note) - cut)
+        rest = list(measure)
+        for el in rest[rest.index(group[-1]) + 1:]:
+            if el.tag == "backup":
+                d = el.find("duration")
+                d.text = str(max(_duration(el) - cut, 0))
+                break
+        changed += 1
+    return changed
 
 
 # --------------------------------------------------------------------------- #
@@ -706,6 +957,10 @@ def _upper_voice_for_cross_staff_runs(measure, left: float, tenth: float,
         except (TypeError, ValueError):
             return None
 
+    def under(note) -> bool:
+        x = x_of(note)
+        return x is None or any(a - 0.5 * il <= x <= b + 0.5 * il for a, b in spans)
+
     notes = measure.findall("note")
     by_voice: dict[str, list] = {}
     for note in notes:
@@ -714,19 +969,28 @@ def _upper_voice_for_cross_staff_runs(measure, left: float, tenth: float,
         staffs = {_note_staff(n) for n in members}
         if staffs != {"1", "2"} or voice in ("1", "2", "3", "4"):
             continue
-        lower = [x_of(n) for n in members if _note_staff(n) == "2"]
-        if any(x is None or any(a - 0.5 * il <= x <= b + 0.5 * il for a, b in spans)
-               for x in lower):
+        # A lower-staff note under a bracket stays in its voice. When those
+        # notes all come after the voice's last upper-staff note (a run that
+        # ends on a lower-staff note held under the next bracket), the run
+        # before them is renumbered alone: the cursor does not move, so the
+        # tail keeps its time in the old voice.
+        upper_last = max(i for i, n in enumerate(members) if _note_staff(n) == "1")
+        held = [i for i, n in enumerate(members) if _note_staff(n) == "2" and under(n)]
+        if held and min(held) <= upper_last:
             continue
+        run = members[:min(held)] if held else members
         free = [v for v in ("1", "2", "3", "4") if v not in by_voice]
         if not free:
             continue
+        stop = members[min(held)] if held else None
         for el in measure:
+            if el is stop:
+                break
             if el.tag in ("note", "direction", "forward"):
                 v = el.find("voice")
                 if v is not None and (v.text or "").strip() == voice:
                     v.text = free[0]
-        by_voice[free[0]] = members
+        by_voice[free[0]] = run
 
 
 _OTTAVA_TEXT = re.compile(r"\s*8\s*v?a\.?\s*", re.I)
@@ -855,6 +1119,39 @@ def fill_empty_staves_from_homr(result_path: Path, homr_path: Path | None) -> in
     left wholly empty is filled only between two trusted bars whose homr
     counterparts are its homr bar's own neighbours. Grand staff parts only.
     Returns notes written."""
+    return _fill_from_homr(result_path, homr_path, lost=False)
+
+
+def fill_lost_bars_from_homr(result_path: Path, homr_path: Path | None) -> int:
+    """Write homr's reading into a bar the export lost (the "?" bar of
+    silence `grand_staff.repair_bars` put back), under the rule
+    `fill_empty_staves_from_homr` uses for a bar Audiveris left empty: the
+    two bars around it are trusted pairs whose homr bars are the lost bar's
+    homr bar's own neighbours, and every staff takes one voice exactly as
+    long as the bar. A bar is filled whole or not at all; a filled bar
+    loses its "?" and its rests, an unfilled one keeps them. Ties homr
+    marks into the bar from the bar before are written on both sides.
+    Returns notes written."""
+    return _fill_from_homr(result_path, homr_path, lost=True)
+
+
+def _is_lost_bar(measure) -> bool:
+    """A "?" bar of silence put in for a bar the export lost."""
+    words = [(w.text or "").strip() for w in measure.iter("words")]
+    notes = measure.findall("note")
+    return (words == ["?"] and bool(notes)
+            and all(n.find("rest") is not None for n in notes))
+
+
+def _clear_lost_bar(measure) -> None:
+    for el in list(measure):
+        if el.tag in ("note", "backup", "forward") or (
+                el.tag == "direction" and [(w.text or "").strip()
+                                           for w in el.iter("words")] == ["?"]):
+            measure.remove(el)
+
+
+def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> int:
     if homr_path is None or not Path(homr_path).exists():
         return 0
     from app.postprocess import _best_alignment
@@ -887,10 +1184,12 @@ def fill_empty_staves_from_homr(result_path: Path, homr_path: Path | None) -> in
         return bool(read) and all(_staff_pitches(base[i], s) == _staff_pitches(sec[j], s)
                                   for s in read)
 
-    trust = {i: trusted(i) for i in pairs}
+    trust = {i: not _is_lost_bar(base[i]) and trusted(i) for i in pairs}
     written = 0
     for i, j in sorted(pairs.items()):
-        read = read_staves(base[i])
+        if lost != _is_lost_bar(base[i]):
+            continue
+        read = [] if lost else read_staves(base[i])
         if read:
             if not trust[i]:
                 continue
@@ -902,6 +1201,7 @@ def fill_empty_staves_from_homr(result_path: Path, homr_path: Path | None) -> in
         if _bar_length(b_div) / b_div[0] != _bar_length(s_div) / s_div[0]:
             continue
         scale = Fraction(b_div[0], s_div[0])
+        usable = []
         for staff in ("1", "2"):
             if staff in read:
                 continue
@@ -913,10 +1213,21 @@ def fill_empty_staves_from_homr(result_path: Path, homr_path: Path | None) -> in
                 continue
             if not _fills_bar(notes, _bar_length(s_div)):
                 continue
+            if any((_duration(n) * scale).denominator != 1 for n in notes):
+                continue
+            usable.append(staff)
+        if lost:
+            # whole or not at all: a half-filled "?" bar would hide the
+            # staff that is still missing
+            if usable != ["1", "2"]:
+                continue
+            _clear_lost_bar(base[i])
+        for staff in usable:
             count = _copy_staff(base[i], sec[j], staff, scale)
             if count:
                 filled[(i, staff)] = j
                 written += count
+    _tie_into(base, sec, filled, pairs)
     _tie_across(base, sec, filled, pairs)
     if written:
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
@@ -969,6 +1280,66 @@ def _tie_across(base, sec, filled: dict, pairs: dict) -> None:
                     notations.remove(slur)
                 if len(notations) == 0:
                     note.remove(notations)
+
+
+def _slur_chord(sec_bar, staff: str, note, kind: str) -> list:
+    """The pitch keys a homr slur `kind` on `note` ties: the note alone, or,
+    when the slur sits on one note of a chord, that whole chord."""
+    notes = _staff_notes(sec_bar, staff)
+    k = notes.index(note)
+    start = k
+    while start > 0 and notes[start].find("chord") is not None:
+        start -= 1
+    end = k + 1
+    while end < len(notes) and notes[end].find("chord") is not None:
+        end += 1
+    return [_pitch_key(n) for n in notes[start:end] if n.find("pitch") is not None]
+
+
+def _tie_into(base, sec, filled: dict, pairs: dict) -> None:
+    """A copied bar's first notes that homr ties from its bar before (a slur
+    that stops on them and starts on the same pitches there) are tied from
+    the notes of those pitches that close our bar before on that staff.
+    homr puts one slur on a chord: it ties the whole chord only when the
+    two chords hold the same pitches."""
+    def slurs(note, kind):
+        return [x for x in note.iter("slur") if x.get("type") == kind]
+
+    for (i, staff), j in filled.items():
+        if i < 1 or pairs.get(i - 1) != j - 1 or (i - 1, staff) in filled:
+            continue
+        stopped = None
+        for n in _staff_notes(sec[j], staff):
+            if slurs(n, "stop"):
+                stopped = _slur_chord(sec[j], staff, n, "stop")
+                break
+        started = None
+        for n in _staff_notes(sec[j - 1], staff):
+            if slurs(n, "start"):
+                started = _slur_chord(sec[j - 1], staff, n, "start")
+        if not stopped or not started or sorted(stopped) != sorted(started):
+            continue
+        keys = set(stopped)
+        before = [(n, onset) for n, onset in _timeline(base[i - 1])
+                  if n.tag == "note" and _note_staff(n) == staff
+                  and n.find("grace") is None]
+        end = max((onset + _duration(n) for n, onset in before), default=0)
+        closing = [n for n, onset in before
+                   if n.find("pitch") is not None and onset + _duration(n) == end]
+        opening = [n for n, onset in _timeline(base[i])
+                   if n.tag == "note" and onset == 0 and _note_staff(n) == staff
+                   and n.find("pitch") is not None]
+        if sorted(_pitch_key(n) for n in closing) != sorted(keys):
+            continue
+        for later in opening:
+            key = _pitch_key(later)
+            if key not in keys:
+                continue
+            for earlier in closing:
+                if _pitch_key(earlier) == key:
+                    _add_tie(earlier, "start")
+                    _add_tie(later, "stop")
+                    break
 
 
 def _pitch_key(note) -> tuple:
