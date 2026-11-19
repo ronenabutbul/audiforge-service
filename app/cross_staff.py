@@ -1143,6 +1143,32 @@ def _is_lost_bar(measure) -> bool:
             and all(n.find("rest") is not None for n in notes))
 
 
+def _is_slash(note) -> bool:
+    return (note.findtext("notehead") or "").strip() == "slash"
+
+
+def _is_placeholder(measure) -> bool:
+    """A bar that carries the "?" of a bar the export lost."""
+    return any((w.text or "").strip() == "?" for w in measure.iter("words"))
+
+
+def _clear_placeholder(measure, staves: list[str]) -> None:
+    """Take the stand-in rests of `staves` out of a "?" bar that is about
+    to be filled, the backup that led to them, and the "?" itself when no
+    stand-in rest is left."""
+    for el in list(measure):
+        if el.tag == "note" and el.find("rest") is not None and _note_staff(el) in staves:
+            measure.remove(el)
+    timed = [el for el in measure if el.tag in ("note", "backup", "forward")]
+    while timed and timed[-1].tag in ("backup", "forward"):
+        measure.remove(timed.pop())
+    if not any(n.find("rest") is not None for n in measure.findall("note")):
+        for el in list(measure):
+            if el.tag == "direction" and [(w.text or "").strip()
+                                          for w in el.iter("words")] == ["?"]:
+                measure.remove(el)
+
+
 def _clear_lost_bar(measure) -> None:
     for el in list(measure):
         if el.tag in ("note", "backup", "forward") or (
@@ -1169,12 +1195,31 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
     for op, i1, i2, j1, j2 in matcher.get_opcodes():
         if op == "equal" or (op == "replace" and i2 - i1 == j2 - j1):
             pairs.update(zip(range(i1, i2), range(j1, j2)))
+        elif op == "replace":
+            # One reading holds more bars than the other here (repeat-bar
+            # signs one engine wrote out, bars one lost). The bars are
+            # offered in step from the block's start, and what is left
+            # from its end; a pair counts only once its pitches agree.
+            n = min(i2 - i1, j2 - j1)
+            pairs.update(zip(range(i1, i1 + n), range(j1, j1 + n)))
+            if i2 - i1 > n:
+                rest = min(i2 - i1 - n, n)
+                pairs.update(zip(range(i2 - rest, i2), range(j2 - rest, j2)))
     base_meter, sec_meter = _meters(base_part), _meters(sec_part)
     clefs = _clefs_by_measure(base_part)
     filled: dict[tuple[int, str], int] = {}
 
     def read_staves(m) -> list[str]:
-        return [s for s in ("1", "2") if _staff_notes(m, s)]
+        """The staves a bar holds a reading for. Slashes say "play the
+        chord", not what is printed on the other staff, and the rests of a
+        "?" bar were put in for a bar nobody read: neither is a reading."""
+        unread = _is_placeholder(m)
+        return [s for s in ("1", "2")
+                if any(not _is_slash(n) and not (unread and n.find("rest") is not None)
+                       for n in _staff_notes(m, s))]
+
+    def slashed(m) -> list[str]:
+        return [s for s in ("1", "2") if any(_is_slash(n) for n in _staff_notes(m, s))]
 
     def trusted(i: int) -> bool:
         j = pairs.get(i)
@@ -1185,6 +1230,20 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
                                   for s in read)
 
     trust = {i: not _is_lost_bar(base[i]) and trusted(i) for i in pairs}
+
+    def between_trusted(i: int) -> bool:
+        """The pairing does not shift from the last trusted bar before `i`
+        to the first one after it: every bar from one to the other is
+        paired with the homr bar the same number of bars away."""
+        shift = pairs[i] - i
+        for step in (-1, 1):
+            k = i + step
+            while pairs.get(k) is not None and pairs[k] - k == shift and not trust[k]:
+                k += step
+            if pairs.get(k) is None or pairs[k] - k != shift:
+                return False
+        return True
+
     written = 0
     for i, j in sorted(pairs.items()):
         if lost != _is_lost_bar(base[i]):
@@ -1193,8 +1252,13 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
         if read:
             if not trust[i]:
                 continue
-        elif not (trust.get(i - 1) and trust.get(i + 1)
-                  and pairs.get(i - 1) == j - 1 and pairs.get(i + 1) == j + 1):
+        elif lost or not slashed(base[i]):
+            if not (trust.get(i - 1) and trust.get(i + 1)
+                    and pairs.get(i - 1) == j - 1 and pairs.get(i + 1) == j + 1):
+                continue
+        elif not between_trusted(i):
+            # a slash bar: its other staff can be filled anywhere in a run
+            # of slash bars, as far as the pairing holds still around it
             continue
         b_div = base_meter[id(base[i])]
         s_div = sec_meter[id(sec[j])]
@@ -1203,7 +1267,7 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
         scale = Fraction(b_div[0], s_div[0])
         usable = []
         for staff in ("1", "2"):
-            if staff in read:
+            if staff in read or (not lost and staff in slashed(base[i])):
                 continue
             notes = _staff_notes(sec[j], staff)
             if not notes or any(n.find("pitch") is None for n in notes):
@@ -1222,6 +1286,8 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
             if usable != ["1", "2"]:
                 continue
             _clear_lost_bar(base[i])
+        if usable and not lost and _is_placeholder(base[i]):
+            _clear_placeholder(base[i], usable)
         for staff in usable:
             count = _copy_staff(base[i], sec[j], staff, scale)
             if count:

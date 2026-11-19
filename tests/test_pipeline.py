@@ -1641,6 +1641,33 @@ def test_staff_audiveris_left_empty_takes_homrs_notes_when_the_rest_agrees():
     assert got[3] == ["A4/1", "C5/1"]
 
 
+def test_slash_bars_take_homrs_other_staff_between_bars_that_agree():
+    """A run of slash bars whose bass Audiveris missed: slashes say nothing
+    of what homr read on that staff, so the run is filled from homr when
+    the played bars either side of it agree. The slashes stay. A run with
+    no agreeing bar after it gains nothing."""
+    from app import cross_staff
+    head = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+            "</time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    slash = ('<note><pitch><step>B</step><octave>4</octave></pitch><duration>4</duration>'
+             '<voice>1</voice><type>quarter</type><notehead>slash</notehead><staff>1</staff></note>')
+    bar = lambda u, l: _pitched(u, 4, 1) + backup(16) + _pitched(l, 2, 2)
+    homr_under = lambda l: ('<note><rest/><duration>16</duration><voice>1</voice><staff>1</staff>'
+                            '</note>' + backup(16) + _pitched(l, 2, 2))
+    for name, last, filled in (("agree", "G", True), ("disagree", "A", False)):
+        aud = write(f"slash-{name}.musicxml",
+                    score([head + bar("E", "C"), slash * 4, slash * 4, slash * 4, bar("G", "F")]))
+        homr = write(f"slash-homr-{name}.musicxml",
+                     score([head + bar("E", "C"), homr_under("D"), homr_under("E"),
+                            homr_under("G"), bar(last, "F")]))
+        assert cross_staff.fill_empty_staves_from_homr(aud, homr) == (3 if filled else 0)
+        got = _pitches(aud)
+        want = [["B4/1"] * 4 + [low] for low in ("D2/2", "E2/2", "G2/2")]
+        assert got[1:4] == (want if filled else [["B4/1"] * 4] * 3)
+
+
 def test_lost_bar_takes_homrs_reading_when_both_neighbours_agree():
     """A bar the export lost (a "?" bar of silence put back) takes homr's
     reading of it, both staves, when the bars around it agree between the

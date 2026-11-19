@@ -247,12 +247,14 @@ def _interior_barlines(pixels, top: float, bottom: float, x0: int, x1: int,
     return len(_interior_barline_xs(pixels, top, bottom, x0, x1, interline))
 
 
-# A stack holding two printed bars is abnormally wide for its row, and the
-# barline between them sits well inside it. Measured: every verified merge
-# is at least 1.39x the row's median stack width with the barline 23+
-# interlines from either edge; the one doubtful hit in the corpus was 1.2x
-# with the stroke 3 interlines from the edge.
-MERGED_STACK_MIN_RATIO = 1.3
+# A stack holding two printed bars is wide for its row, and the barline
+# between them sits well inside it. Measured: most verified merges are at
+# least 1.39x the row's median stack width with the barline 23+ interlines
+# from either edge, but a row with a long multirest has a high median, and
+# two verified merges on such rows are 1.11x and 1.18x. The one doubtful
+# hit in the corpus was 1.2x with the stroke 3 interlines from the edge,
+# and the edge rule is what turns it away.
+MERGED_STACK_MIN_RATIO = 1.1
 MERGED_STACK_EDGE_IL = 4.0
 
 

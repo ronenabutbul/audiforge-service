@@ -361,8 +361,17 @@ def omr_dynamics(omr_path: Path, text: bool | None = None) -> list[tuple[int, in
     """Every dynamic of the project file: (sheet ordinal, x, y, kind,
     sheet name), all grades. `text` False keeps those standing on their
     own, True those that are letters of a word, None all."""
+    # the sibling module under the name this one was loaded by
+    if __name__.startswith("app."):
+        from app.page_words import boxed_numbers
+    else:
+        from page_words import boxed_numbers
+
     out = []
     sheets = _Sheets(omr_path)
+    frames: dict[int, list[tuple]] = {}
+    for sheet_index, _x, _y, _text, frame in boxed_numbers(omr_path):
+        frames.setdefault(sheet_index, []).append(frame)
     with zipfile.ZipFile(omr_path) as z:
         names = sorted({n.split("/")[0] for n in z.namelist() if n.startswith("sheet#")},
                        key=lambda s: int(s.split("#")[1]))
@@ -373,6 +382,9 @@ def omr_dynamics(omr_path: Path, text: bool | None = None) -> list[tuple[int, in
             shape, box = el.get("shape", ""), _bounds(el)
             if not shape.startswith("DYNAMICS_") or box is None:
                 continue
+            cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+            if any(f[0] <= cx <= f[2] and f[1] <= cy <= f[3] for f in frames.get(index, ())):
+                continue  # figures of a boxed bar number, not a dynamic
             if text is not None and dynamic_is_text(root, ink, box, il) != text:
                 continue
             x, y, w, h = box
@@ -626,14 +638,25 @@ def place_fermatas(omr_path: Path, result_path: Path, hbars: list[dict]) -> int:
         if d is not None and (d.text or "").isdigit() and int(d.text) > 0:
             divisions = int(d.text)
         divisions_at.append(divisions)
+    found = []
     for bar in page_measure_map(omr_path, hbars):
         if bar.get("count", 1) > 1:
             continue
+        printed = fermata_xs(sheets, bar)
+        if printed:
+            found.append((bar, printed))
+    # Nothing is missing when the score holds as many fermatas as the page
+    # prints. The bar numbers here can run a few bars off the score's (a
+    # second movement, a pickup), and a fermata the score already has on
+    # its own bar would be written a second time on the wrong one.
+    on_page = sum(len(xs) for _bar, printed in found for xs in printed.values())
+    in_score = sum(1 for n in part.iter("note")
+                   if n.find("chord") is None and n.find("notations/fermata") is not None)
+    if in_score >= on_page:
+        return 0
+    for bar, printed in found:
         bi = by_number.get(bar["number"])
         if bi is None:
-            continue
-        printed = fermata_xs(sheets, bar)
-        if not printed:
             continue
         measure = measures[bi]
         onsets = _staff_onsets(measure)
