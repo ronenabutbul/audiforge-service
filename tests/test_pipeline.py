@@ -2188,6 +2188,212 @@ def test_header_lines_agree_only_when_read_alike():
     assert fix_titles._agree("ELECTRIC 0", "Electric Piano", fix_titles.PART_NAME_LIKE)
 
 
+def _line_image(glyphs: list[tuple[int, int, bool]], base: int = 80, gap: int = 6,
+                word_gap: int = 30):
+    """A white strip with one printed line drawn as solid blocks: each
+    glyph (height, holes, starts a new word) sits on `base`. A glyph with
+    a hole has a white square punched in it."""
+    import numpy as np
+    from PIL import Image
+
+    img = np.full((120, 40 + 40 * len(glyphs) + word_gap * len(glyphs)), 255, np.uint8)
+    x = 20
+    for height, holes, new_word in glyphs:
+        if new_word and x > 20:
+            x += word_gap
+        img[base - height:base, x:x + 22] = 0
+        for i in range(holes):
+            top = base - height + 4 + i * (height // 2)
+            img[top:top + max(3, height // 2 - 8), x + 7:x + 15] = 255
+        x += 22 + gap
+    return Image.fromarray(img), (10, 10, x + 10, base + 4)
+
+
+def test_small_caps_are_told_from_capitals_and_lower_case_by_their_ink():
+    from app import fix_titles
+    # "A TRIBUTE": capitals 40 px, the rest small capitals 33 px
+    page, box = _line_image([(40, 1, True), (40, 0, True)] + [(33, 0, False)] * 6)
+    glyphs = fix_titles._glyphs(page, box)
+    assert [g["kind"] for g in glyphs] == ["cap", "cap"] + ["small"] * 6
+    assert fix_titles._small_caps_ink(glyphs)
+    assert fix_titles._small_caps_case("A TRIBUTE", glyphs) == "A Tribute"
+    # "ABBA GOLD": every letter full height - capitals, not small caps
+    page, box = _line_image([(40, 1, True)] + [(40, 2, False)] * 3
+                            + [(40, 0, True)] + [(40, 1, False)] * 3)
+    assert not fix_titles._small_caps_ink(fix_titles._glyphs(page, box))
+    # lower case: x-height letters far shorter than the capitals
+    page, box = _line_image([(40, 0, True)] + [(26, 0, False)] * 5)
+    assert not fix_titles._small_caps_ink(fix_titles._glyphs(page, box))
+
+
+def test_small_caps_case_follows_the_ink_through_hyphens_and_lone_dashes():
+    from app import fix_titles
+    # "ARR. - SHEM-TOV": A small small . | - | S small small small - T small small
+    glyphs = [{"x": i * 30, "w": 22, "h": h, "kind": k, "cap": 40, "base": 80}
+              for i, (h, k) in enumerate([(40, "cap"), (33, "small"), (33, "small"),
+                                          (4, "mark")])]
+    glyphs.append({"x": 200, "w": 10, "h": 4, "kind": "mark", "cap": 40, "base": 80})
+    word = [(40, "cap"), (33, "small"), (33, "small"), (33, "small"), (4, "mark"),
+            (40, "cap"), (33, "small"), (33, "small")]
+    glyphs += [{"x": 300 + i * 30, "w": 22, "h": h, "kind": k, "cap": 40, "base": 80}
+               for i, (h, k) in enumerate(word)]
+    assert fix_titles._small_caps_case("ARR. - SHEM-TOV", glyphs) == "Arr. - Shem-Tov"
+    # a reading with another word count is not forced onto the ink
+    assert fix_titles._small_caps_case("ARR. SHEM TOV", glyphs) is None
+
+
+def test_a_read_the_ink_contradicts_gets_no_vote():
+    from app import fix_titles
+    # "8" printed: a glyph with two holes. "2013" read off "2018" must go.
+    page, box = _line_image([(40, 0, True), (40, 1, False), (40, 0, False), (40, 2, False)])
+    glyphs = fix_titles._glyphs(page, box)
+    assert [g["holes"] for g in glyphs] == [0, 1, 0, 2]
+    assert fix_titles._holes_agree(["2018"], glyphs)
+    assert not fix_titles._holes_agree(["2013"], glyphs)
+    # "RAFI": the R has a hole and sits on the baseline, so "E" and "Q" are out
+    page, box = _line_image([(40, 1, True), (40, 1, False), (40, 0, False), (40, 0, False)])
+    glyphs = fix_titles._glyphs(page, box)
+    assert fix_titles._holes_agree(["RAFI"], glyphs)
+    assert not fix_titles._holes_agree(["EAFI"], glyphs)
+    assert not fix_titles._holes_agree(["QAFI"], glyphs)
+
+
+def test_a_credit_line_needs_one_reading_well_ahead_of_any_other():
+    from app import fix_titles
+    sure = [["Sep.", "2018"]] * 6 + [["SEP", "2018"]] * 2 + [["Sep.", "2013"]] * 2
+    assert fix_titles._whole_line_vote(sure) == "Sep. 2018"
+    split = [["Sep.", "2018"]] * 4 + [["Sep.", "2013"]] * 3 + [["5609"]] * 3
+    assert fix_titles._whole_line_vote(split) is None
+    # the winning form keeps the punctuation tesseract tends to drop
+    colon = [["עיבוד", "יצחק"]] * 4 + [["עיבוד:", "יצחק"]] * 4
+    assert fix_titles._whole_line_vote(colon) == "עיבוד: יצחק"
+
+
+def test_header_lines_are_classified_by_their_words_and_place():
+    from app import fix_titles
+    c = fix_titles._classify
+    assert c("Arr. - Rafi Krauz", "right", []) == "arranger"
+    assert c("arr. Ron Sebregts", "right", []) == "arranger"
+    assert c("Transcribed by", "right", []) == "arranger"
+    assert c("Arranged by PAUL YODER", "right", []) == "arranger"
+    assert c("עיבוד: נחמן יריב", "right", []) == "arranger"
+    assert c("By PAUL DESMOND", "right", []) == "composer"
+    assert c("לחן: מתי כספי", "right", []) == "composer"
+    assert c("מילים: נתן זך", "right", []) == "lyricist"
+    assert c("Sep. 2018", "right", []) == "date"
+    assert c("נובמבר2025", "right", []) == "date"
+    assert c("All Rights Reserved", "right", []) == "rights"
+    assert c("© Copyright 1998 by Peer", "center", []) == "rights"
+    assert c("“ Dancing Queen”", "left", []) == "subtitle"
+    assert c("Electric Piano", "left", ["Electric Piano"]) == "part name"
+    assert c("Percussion 3", "left", []) == "part name"
+    assert c("Basses", "center", []) == "part name"     # a short centred label
+    assert c("W.W./Glockenspiel", "right", []) is None  # a cue over the staff
+    assert c("Arranged for Band by W.J. DUTHOIT", "left", []) == "arranger"
+    # what a header also prints and is no credit
+    assert c("Allegro moderato", "left", []) is None
+    assert c("Moderately Fast", "left", []) is None
+    assert c("Full recording on / Volledige opname op", "right", []) is None
+    assert c("De Haske Publications BV, P.O. Box 744", "left", []) is None
+    assert c("Arranged for", "left", []) == "arranger"    # no name: _name_creators drops it
+    # a misread of capitals flips case inside a word; a printed word does not
+    assert fix_titles._case_flips("cAAlcAro") and not fix_titles._case_flips("McCARTNEY Shem-Tov")
+
+
+def _header_score(tmp: Path) -> Path:
+    path = tmp / "score.musicxml"
+    path.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0">'
+        "<work><work-title>Shem Tov Levi</work-title></work>"
+        "<movement-title>Brown</movement-title>"
+        "<identification><creator type=\"composer\">W.W./Glockenspiel</creator>"
+        "<encoding><software>x</software></encoding></identification>"
+        "<defaults><scaling><millimeters>7</millimeters><tenths>40</tenths></scaling>"
+        "<page-layout><page-height>1700</page-height><page-width>1200</page-width>"
+        "</page-layout></defaults>"
+        '<credit page="1"><credit-type>composer</credit-type>'
+        '<credit-words default-x="1000" default-y="1500">Aw. - 2m IleAuz</credit-words></credit>'
+        '<credit page="1"><credit-type>composer</credit-type>'
+        '<credit-words default-x="1000" default-y="1450">W.W./Glockenspiel</credit-words></credit>'
+        '<part-list><score-part id="P1"><part-name>Electric Piano</part-name></score-part>'
+        '</part-list><part id="P1"><measure number="1"/></part></score-partwise>',
+        encoding="utf-8")
+    return path
+
+
+def test_page_text_goes_to_the_fields_notation_programs_read():
+    from app import fix_titles
+    from app.fix_titles import PageLine
+    path = _header_score(scratch("header-fields"))
+    lines = [PageLine("A Tribute to Shem-Tov Levy", (455, 63, 2017, 191), "title", "center"),
+             PageLine("Electric Piano", (176, 189, 420, 228), "part name", "left"),
+             PageLine("Arr. - Rafi Krauz", (2057, 279, 2301, 310), "arranger", "right",
+                      name="Rafi Krauz"),
+             PageLine("Sep. 2018", (2164, 329, 2301, 361), "date", "right"),
+             PageLine("© Rafi Krauz 2018", (867, 3299, 1790, 3334), "rights", "center")]
+    # the engine's misread of the arranger line overlaps ours and goes;
+    # its staff label typed "composer" keeps its text but not the type
+    fix_titles.settle_engine_credits(path, lines, {"Aw. - 2m IleAuz": (2050, 275, 2300, 312)})
+    assert fix_titles.apply_page_text(path, lines, (2480, 3509)) == 5
+    root = ET.parse(path).getroot()
+    assert root.findtext("work/work-title") == "A Tribute to Shem-Tov Levy"
+    assert root.find("movement-title") is None       # OSMD would draw a second title
+    ident = root.find("identification")
+    # the engine's creator that only repeated its mistyped label is gone
+    assert [(c.get("type"), c.text) for c in ident.findall("creator")] == \
+        [("arranger", "Rafi Krauz")]
+    assert [r.text for r in ident.findall("rights")] == ["© Rafi Krauz 2018"]
+    assert [c.tag for c in ident] == ["creator", "rights", "encoding"]
+    credits = {c.findtext("credit-words"): c for c in root.findall("credit")}
+    assert "Aw. - 2m IleAuz" not in credits
+    assert credits["W.W./Glockenspiel"].find("credit-type") is None
+    arr = credits["Arr. - Rafi Krauz"]
+    assert arr.findtext("credit-type") == "arranger"
+    words = arr.find("credit-words")
+    assert words.get("justify") == "right" and float(words.get("default-x")) > 1100
+    assert credits["Electric Piano"].find("credit-words").get("justify") == "left"
+    assert credits["Sep. 2018"].findtext("credit-type") == "date"
+    # tidying keeps every typed line of ours, the part label included
+    tree = ET.parse(path)
+    postprocess.tidy_credits(tree)
+    kept = [c.findtext("credit-type") for c in tree.getroot().findall("credit")]
+    assert {"title", "part name", "arranger", "date", "rights"} <= set(kept)
+    assert [c.text for c in tree.getroot().iter("creator")] == ["Rafi Krauz"]
+
+
+def test_title_takes_the_accents_the_file_name_kept():
+    from app import fix_titles
+    assert fix_titles._accents_from("Danzon no. 2", "Danzón Nº 2") == "Danzón no. 2"
+    assert fix_titles._accents_from("ABBA GOLD", "Abba Gold") == "ABBA GOLD"
+    assert fix_titles._accents_from("EL GATO MONTES", "El Gato Montés") == "EL GATO MONTÉS"
+
+
+def test_text_score_counts_what_the_page_prints():
+    sys.path.insert(0, str(REPO / "local_bench"))
+    import text_score
+    path = _header_score(scratch("text-score"))
+    ref = {"title": "A Tribute to Shem-Tov Levy", "subtitle": None, "composer": None,
+           "arranger": "Rafi Krauz", "date": "Sep. 2018", "rights": None,
+           "part_name": ["Electric Piano"], "dynamics": 0}
+    pct, rows = text_score.score(path, ref)
+    # title, arranger, date miss; the engine's staff label typed composer
+    # is invented text; part name and dynamics hit
+    assert round(pct) == round(100 * 2 / 6), rows
+    from app import fix_titles
+    from app.fix_titles import PageLine
+    lines = [PageLine("A Tribute to Shem-Tov Levy", (455, 63, 2017, 191), "title", "center"),
+             PageLine("Arr. - Rafi Krauz", (2057, 279, 2301, 310), "arranger", "right",
+                      name="Rafi Krauz"),
+             PageLine("Sep. 2018", (2164, 329, 2301, 361), "date", "right")]
+    fix_titles.settle_engine_credits(path, lines, {})
+    fix_titles.apply_page_text(path, lines, (2480, 3509))
+    pct, rows = text_score.score(path, ref)
+    assert pct == 100.0, rows
+    # capitals are not the small-caps title the page prints
+    assert not text_score.matches("A Tribute to Shem-Tov Levy", "A TRIBUTE TO SHEM-TOV LEVY")
+    assert text_score.matches("Danzón no. 2", "Danzon no. 2")
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()
