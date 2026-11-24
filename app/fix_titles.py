@@ -979,23 +979,38 @@ def apply_page_text(result_path: Path, lines: list[PageLine],
     part_list = root.find("part-list")
     at = list(root).index(part_list)
     added = 0
-    for line in lines:
-        x0, y0, x1, y1 = line.box
-        x = {"left": x0, "center": (x0 + x1) / 2, "right": x1}[line.justify] * sx
-        y = height - y0 * sy
-        points = (y1 - y0) * sy * mm_per_tenth / 0.3528 / 0.72
-        size = "22" if line.kind == "title" else f"{max(6, min(18, round(points)))}"
+    # Lines printed one under the other on the same side go into one credit,
+    # each with its own type: a renderer gives every side one text block, and
+    # draws two separate credits there on top of each other.
+    blocks: list[list] = []
+    for line in sorted(lines, key=lambda l: (l.justify, l.box[1])):
+        last = blocks[-1][-1] if blocks else None
+        if (last is not None and line.kind != "title" and last.kind != "title"
+                and last.justify == line.justify
+                and line.box[1] - last.box[3] < 2 * (last.box[3] - last.box[1])):
+            blocks[-1].append(line)
+        else:
+            blocks.append([line])
+    blocks.sort(key=lambda b: min(lines.index(l) for l in b))
+    for block in blocks:
         credit = ET.Element("credit", page="1")
-        ET.SubElement(credit, "credit-type").text = line.kind
-        words = ET.SubElement(
-            credit, "credit-words",
-            {"default-x": f"{x:.0f}", "default-y": f"{y:.0f}",
-             "justify": line.justify, "halign": line.justify, "valign": "top",
-             "font-size": size})
-        words.text = line.text
+        for line in block:
+            ET.SubElement(credit, "credit-type").text = line.kind
+        for n, line in enumerate(block):
+            x0, y0, x1, y1 = line.box
+            x = {"left": x0, "center": (x0 + x1) / 2, "right": x1}[line.justify] * sx
+            y = height - y0 * sy
+            points = (y1 - y0) * sy * mm_per_tenth / 0.3528 / 0.72
+            size = "22" if line.kind == "title" else f"{max(6, min(18, round(points)))}"
+            words = ET.SubElement(
+                credit, "credit-words",
+                {"default-x": f"{x:.0f}", "default-y": f"{y:.0f}",
+                 "justify": line.justify, "halign": line.justify, "valign": "top",
+                 "font-size": size})
+            words.text = ("\n" if n else "") + line.text
+            added += 1
         root.insert(at, credit)
         at += 1
-        added += 1
     tree.write(result_path, encoding="UTF-8", xml_declaration=True)
     return added
 

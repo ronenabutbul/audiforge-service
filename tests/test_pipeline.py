@@ -2378,11 +2378,14 @@ def test_page_text_goes_to_the_fields_notation_programs_read():
     words = arr.find("credit-words")
     assert words.get("justify") == "right" and float(words.get("default-x")) > 1100
     assert credits["Electric Piano"].find("credit-words").get("justify") == "left"
-    assert credits["Sep. 2018"].findtext("credit-type") == "date"
+    # the date is printed under the arranger on the same side: one credit
+    # holds both lines, each with its type, so a renderer stacks them
+    assert [t.text for t in arr.findall("credit-type")] == ["arranger", "date"]
+    assert [w.text for w in arr.findall("credit-words")] == ["Arr. - Rafi Krauz", "\nSep. 2018"]
     # tidying keeps every typed line of ours, the part label included
     tree = ET.parse(path)
     postprocess.tidy_credits(tree)
-    kept = [c.findtext("credit-type") for c in tree.getroot().findall("credit")]
+    kept = [t.text for c in tree.getroot().findall("credit") for t in c.findall("credit-type")]
     assert {"title", "part name", "arranger", "date", "rights"} <= set(kept)
     assert [c.text for c in tree.getroot().iter("creator")] == ["Rafi Krauz"]
 

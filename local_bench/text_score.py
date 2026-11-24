@@ -55,9 +55,18 @@ def matches(want: str, got: str) -> bool:
 
 
 def _credits(root, kind: str) -> list[str]:
-    return [" ".join(" ".join(w.text or "" for w in c.findall("credit-words")).split())
-            for c in root.findall("credit")
-            if (c.get("page") or "1") == "1" and (c.findtext("credit-type") or "") == kind]
+    out = []
+    for c in root.findall("credit"):
+        if (c.get("page") or "1") != "1":
+            continue
+        types = [t.text or "" for t in c.findall("credit-type")] or [""]
+        words = [" ".join((w.text or "").split()) for w in c.findall("credit-words")]
+        if len(types) == len(words):
+            # one type per line of a stacked credit
+            out += [w for t, w in zip(types, words) if t == kind]
+        elif types[0] == kind:
+            out.append(" ".join(words))
+    return out
 
 
 def _page1_measures(root):
