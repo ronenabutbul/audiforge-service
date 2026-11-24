@@ -849,6 +849,8 @@ def finish(work: Path, homr: Path | None, audiveris: Path | None, result: Path,
 
     # Last, once every bar is in place: homr writes no beams, and a page
     # of flagged eighths reads nothing like the beamed one it came from.
+    from app import grand_staff as _grand_staff
+    steps.run("repeat-bar staff", _grand_staff.name_repeat_staff, result, default=0)
     steps.run("8va words", cross_staff.drop_words_under_ottavas, result, default=0)
     phantom = steps.run("phantom clef cleanup", postprocess.drop_phantom_clef_changes,
                         result, default=0)

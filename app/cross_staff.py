@@ -1405,8 +1405,9 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
 
 
 # A note homr puts on a staff Audiveris saw empty is taken only within this
-# many steps of the staff's middle line (the staff and four ledger lines).
-_NEAR_STAFF_STEPS = 12
+# many steps of the staff's middle line: the staff, four ledger lines, and
+# the note that hangs from the fourth (a bass octave down to E1 is printed).
+_NEAR_STAFF_STEPS = 13
 
 
 def _on_or_near(note, clef: tuple) -> bool:

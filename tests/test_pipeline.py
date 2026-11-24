@@ -2074,6 +2074,32 @@ def test_whole_bar_rest_written_twice_by_a_simile_bar_is_written_once():
     assert len(bars[1].findall("note")) == 2
 
 
+def test_repeat_bar_run_is_named_for_the_staff_that_plays_it():
+    """A run of one-bar repeat signs on the bass staff of a piano part: the
+    export names no staff, so no sign is drawn. The run takes the number of
+    the one staff that plays through it; a run both staves play is left."""
+    from app import grand_staff
+    rest = ('<note><rest measure="yes"/><duration>4</duration><voice>1</voice>'
+            '<staff>1</staff></note>')
+    start = ('<attributes><measure-style><measure-repeat type="start" slashes="1"/>'
+             '</measure-style></attributes>')
+    stop = ('<attributes><measure-style><measure-repeat type="stop"/>'
+            '</measure-style></attributes>')
+    lower = backup(4) + _pitched("C", 3, 2, duration=4)
+    path = write("simile-staff.musicxml", score([
+        _grand_attributes() + rest + lower, rest + start + lower, rest + lower,
+        stop + rest + lower]))
+    assert grand_staff.name_repeat_staff(path) == 1
+    styles = [st for st in ET.parse(path).getroot().iter("measure-style")]
+    assert [st.get("number") for st in styles] == ["2", "2"]
+    assert styles[0].find("measure-repeat").text == "1"
+
+    both = _pitched("E", 4, 1, duration=4) + lower
+    path = write("simile-both.musicxml", score([
+        _grand_attributes() + both, start + both, both, stop + both]))
+    assert grand_staff.name_repeat_staff(path) == 0
+
+
 def test_silent_bars_after_a_multirest_stay_at_the_end_of_the_run():
     """Shem Tov Levi bar 101: a rest of 5, then a bar with "rit." and a
     bar with a fermata, both rests. The export holds the rest as one
