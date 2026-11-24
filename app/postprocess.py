@@ -959,7 +959,8 @@ def tidy_credits(tree) -> int:
     whose parts repeat other credits. Page headers go (credits on later
     pages, and page-1 text that repeats on them), so do junk, part
     names and their misreadings, and duplicates keep the positioned
-    copy. Returns credits removed."""
+    copy. A line fix_titles typed (title, arranger, rights, part label)
+    is the page's own and stays. Returns credits removed."""
     root = tree.getroot()
     credits = root.findall("credit")
     if not credits:
@@ -1015,18 +1016,26 @@ def tidy_credits(tree) -> int:
             if parts:
                 set_text(credit, text)
         k = _credit_key(text)
+        # A typed line fix_titles placed was read by a vote of many reads
+        # and classified (title, arranger, rights, the part label...): it
+        # is the page's own text, not junk, and the renderer draws it by
+        # its type, so it neither doubles the work title nor the part name.
+        ours = positioned and credit.findtext("credit-type") is not None
         # The title fix_titles places (centred, title size) was read by a
         # vote of several reads: a short one ("Mein!") is no junk.
         voted_title = any(w.get("justify") == "center" and w.get("font-size") == "22"
                           for w in credit.findall("credit-words"))
         # The work title is drawn from <work-title>; a credit that only
         # repeats it (the same line in capitals) would show twice.
-        if not text or (_credit_junk(text) and not voted_title) or k in later_pages \
-                or is_part_name(k) or (title_key and k == title_key):
+        if not text or (not ours and ((_credit_junk(text) and not voted_title)
+                                       or is_part_name(k) or (title_key and k == title_key))) \
+                or k in later_pages:
             root.remove(credit)
             removed += 1
             continue
         i = duplicate_of(k, text)
+        if i is not None and ours and kept[i][2] and kept[i][0].findtext("credit-type"):
+            i = None  # two typed lines of the page are two lines
         if i is None:
             kept.append((credit, k, positioned, text))
             continue
@@ -1047,8 +1056,15 @@ def tidy_credits(tree) -> int:
     identification = root.find("identification")
     if identification is not None:
         kept_keys = {k for _, k, _, _ in kept}
+        # A creator fix_titles wrote names the person in one of its typed
+        # lines ("Rafi Krauz" in "Arr. - Rafi Krauz"): the renderer draws
+        # the credit, the creator stays for programs that read creators.
+        typed = [(c.findtext("credit-type"), k) for c, k, pos, _ in kept
+                 if pos and c.findtext("credit-type")]
         for creator in list(identification.findall("creator")):
             k = _credit_key(creator.text or "")
+            if k and any(t == creator.get("type") and k in tk for t, tk in typed):
+                continue
             if (not k or _credit_junk(creator.text or "") or is_part_name(k)
                     or k in kept_keys or k in later_pages):
                 identification.remove(creator)
