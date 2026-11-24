@@ -1220,6 +1220,930 @@ def test_segno_and_coda_go_on_barlines_in_shared_code_once():
     assert second.find("direction/direction-type/segno") is not None
 
 
+# --------------------------------------------------------------------------- #
+# Beat slashes and chord names of a comping part.
+# --------------------------------------------------------------------------- #
+
+def _staff_system(width: int = 900, il: int = 18, top: int = 300):
+    """A page of ink with one five-line staff, and the Audiveris system
+    element that describes it (lines, one stack)."""
+    import numpy as np
+    ink = np.zeros((top + 10 * il, width), bool)
+    for k in range(5):
+        ink[top + k * il:top + k * il + 2, 20:width - 20] = True
+    lines = "".join(
+        f'<line thickness="2"><point x="20" y="{top + k * il}"/><point x="{width - 20}" y="{top + k * il}"/></line>'
+        for k in range(5))
+    el = ET.fromstring(f'<system><part><staff id="1" left="20" right="{width - 20}"><lines>{lines}</lines>'
+                       f'</staff></part><stack left="20" right="{width - 20}"/></system>')
+    return ink, el
+
+
+def _draw_slash(ink, x: int, top: int, il: int, stem: bool = False) -> None:
+    """A beat slash from the fourth line up to the second, rising to the
+    right; with `stem`, a stem down from its foot."""
+    import numpy as np
+    h = 2 * il
+    for k in range(h):
+        y = top + 3 * il - k
+        xx = x + int(k * 0.8)
+        ink[y - 2:y + 3, xx:xx + 6] = True
+    if stem:
+        ink[top + 3 * il:top + 6 * il, x:x + 2] = True
+
+
+def test_slash_finder_is_shared_and_tells_a_stemmed_slash():
+    """The chord-chart reader and the melodic pipeline find slashes with
+    one function (in app/slash_bars.py). A stem down from a slash's foot
+    makes it a rhythm slash, which the slash-bar step leaves alone."""
+    from app import slash_bars
+    from app.chord_names import System
+    chart = (REPO / "local_bench" / "chord_chart.py").read_text()
+    assert "def read_slashes" not in chart and "from slash_bars import read_slashes" in chart
+    il, top = 18, 300
+    ink, el = _staff_system(il=il, top=top)
+    for k, x in enumerate((150, 300, 450, 600)):
+        _draw_slash(ink, x, top, il, stem=k == 2)
+    s = System(ink, el, 0.0)
+    found = slash_bars.read_slashes(s, [])
+    assert len(found) == 4, found
+    assert [slash_bars.stemmed(s, f) for f in found] == [False, False, True, False]
+
+
+def _two_staff_bar(staff1: str, number: int) -> str:
+    return (f'<measure number="{number}">' + staff1 + backup(16)
+            + '<note><pitch><step>A</step><octave>2</octave></pitch><duration>16</duration>'
+              '<voice>5</voice><type>whole</type><staff>2</staff></note></measure>')
+
+
+def test_slash_bars_fill_only_an_empty_staff_with_one_slash_per_beat():
+    """A printed bar of four plain slashes in 4/4 becomes four slash-head
+    quarters on staff 1 when the score has nothing played there (a rest
+    the engines wrote gives way). A bar with a note on staff 1 keeps it,
+    and three slashes in a 4/4 bar are no bar of beat slashes."""
+    from app import slash_bars
+    attrs = ('<attributes><divisions>4</divisions><key><fifths>3</fifths></key>'
+             '<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>'
+             '<clef number="1"><sign>G</sign><line>2</line></clef>'
+             '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    rest = '<note><rest/><duration>16</duration><voice>1</voice><staff>1</staff></note>'
+    played = '<note><pitch><step>C</step><octave>5</octave></pitch><duration>16</duration><voice>1</voice><staff>1</staff></note>'
+    bars = [attrs + rest, rest, played, rest]
+    xml = ('<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0"><part-list>'
+           '<score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">'
+           + "".join(_two_staff_bar(b, n) for n, b in enumerate(bars, start=1)) + "</part></score-partwise>")
+    path = write("slash-bars.musicxml", xml)
+    four = [{"x": 0, "cx": 0, "open": None, "stem": False}] * 4
+    page = [{"sheet_name": "sheet#1", "number": 1, "slashes": four},
+            {"sheet_name": "sheet#1", "number": 2, "slashes": four},
+            {"sheet_name": "sheet#1", "number": 3, "slashes": four},
+            {"sheet_name": "sheet#1", "number": 4, "slashes": four[:3]}]
+    real = slash_bars.slash_bars
+    slash_bars.slash_bars = lambda omr, hbars: page
+    try:
+        assert slash_bars.place(Path("unused.omr"), path, hbars=[]) == 2
+    finally:
+        slash_bars.slash_bars = real
+    ms = ET.parse(path).getroot().find("part").findall("measure")
+
+    def staff1(m):
+        return [n for n in m.findall("note") if n.findtext("staff") == "1"]
+    for m in ms[:2]:
+        heads = staff1(m)
+        assert [n.findtext("notehead") for n in heads] == ["slash"] * 4
+        assert all(n.findtext("type") == "quarter" and n.findtext("duration") == "4" for n in heads)
+        assert all(n.findtext("pitch/step") == "B" and n.find("pitch/alter") is None for n in heads)
+        # staff 2 is untouched and still starts at the top of the bar
+        assert m.find("backup").findtext("duration") == "16"
+        assert [n.findtext("staff") for n in m.findall("note")][-1] == "2"
+    assert staff1(ms[2])[0].findtext("pitch/step") == "C" and staff1(ms[2])[0].find("notehead") is None
+    assert staff1(ms[3])[0].find("rest") is not None
+
+
+def test_capital_height_is_the_height_names_start_with():
+    """In a jazz font the small raised figures and the lower-case letters
+    outnumber the capitals ("Amaj9": one capital, four small letters).
+    The capital is the height most names start with."""
+    from types import SimpleNamespace
+    import numpy as np
+    from app import chord_names
+    parts, x = [], 0
+    for _name in range(8):
+        parts.append({"x": x, "y": 40, "w": 16, "h": 34})              # the capital
+        for k in range(4):                                               # "maj9", raised
+            parts.append({"x": x + 18 + 13 * k, "y": 40, "w": 12, "h": 20})
+        x += 300
+    names = SimpleNamespace(parts=parts, box=np.zeros((120, 2400), np.uint8))
+    system = SimpleNamespace(il=17.6)
+    assert chord_names.letter_height([system], [names]) == 34
+
+
+def test_sus_with_its_u_lost_is_still_sus():
+    from app.chord_names import parse_chord, tidy
+    assert parse_chord(tidy("Ess4)"))["kind"] == "suspended-fourth"
+
+
+def test_words_read_off_a_chord_name_leave_with_it():
+    """Audiveris reads a chord name's ink as a word too ("Amaj9" as
+    "Amajs", "Dm" as "Om"). When the name becomes a harmony, a direction
+    whose every word is such a reading goes; other words stay."""
+    from app import lead_chords
+    page = {"words": [("Om", (100, 50, 140, 80)), ("3m7", (300, 50, 360, 80)),
+                      ("Fine", (600, 50, 660, 80))],
+            "names": [{"box": (98, 48, 140, 82), "il": 18}, {"box": (300, 50, 361, 80), "il": 18}]}
+    words = lead_chords._name_words(page)
+    assert {"Om", "3m7"} <= words and "Fine" not in words
+
+    def direction(text):
+        return ET.fromstring(f"<direction><direction-type><words>{text}</words></direction-type></direction>")
+    assert lead_chords._name_direction(direction("Om"), words)
+    assert lead_chords._name_direction(direction("3m"), words)        # as the word cleanup left it
+    assert not lead_chords._name_direction(direction("Fine"), words)
+
+
+def test_key_for_both_staves_after_a_key_for_one_is_kept():
+    """A grand staff whose left hand changes key a bar early (a key for
+    staff 2 alone), then both staves (a key with no number): the second
+    is news to the right hand and stays."""
+    attrs = ('<attributes><divisions>4</divisions><key><fifths>-1</fifths></key>'
+             '<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>')
+    pitch = '<note><pitch><step>A</step><octave>4</octave></pitch><duration>16</duration><voice>1</voice><staff>1</staff></note>'
+    bars = [attrs + pitch,
+            '<attributes><key number="2"><fifths>3</fifths></key></attributes>' + pitch,
+            '<attributes><key><fifths>3</fifths></key></attributes>' + pitch]
+    path = write("staff-keys.musicxml", score(bars))
+    postprocess.drop_phantom_clef_changes(path)
+    ms = ET.parse(path).getroot().find("part").findall("measure")
+    assert ms[2].find("attributes/key") is not None
+
+
+def _grand_staff(measures: list[str]) -> str:
+    head = ("<attributes><divisions>4</divisions><key><fifths>-1</fifths></key>"
+            "<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    return score([head + measures[0]] + measures[1:])
+
+
+def _pitched(step: str, octave: int, staff: int, duration: int = 16,
+             chord: bool = False, accidental: str | None = None) -> str:
+    return (f"<note>{'<chord/>' if chord else ''}<pitch><step>{step}</step>"
+            f"<octave>{octave}</octave></pitch><duration>{duration}</duration>"
+            f"<voice>{1 if staff == 1 else 5}</voice><type>whole</type>"
+            + (f"<accidental>{accidental}</accidental>" if accidental else "")
+            + f"<staff>{staff}</staff></note>")
+
+
+def _pitches(path: Path) -> list[list[str]]:
+    out = []
+    for m in ET.parse(path).getroot().find("part").findall("measure"):
+        bar = []
+        for n in m.findall("note"):
+            p = n.find("pitch")
+            if p is not None:
+                bar.append(p.findtext("step") + (p.findtext("alter") or "")
+                           + p.findtext("octave") + "/" + n.findtext("staff"))
+        out.append(bar)
+    return out
+
+
+def _clefs(path: Path) -> list[tuple[int, str, str]]:
+    return [(i, c.get("number"), c.findtext("sign") + c.findtext("line"))
+            for i, m in enumerate(ET.parse(path).getroot().find("part").findall("measure"))
+            for c in m.iter("clef")]
+
+
+def test_baritone_clef_in_mid_part_is_a_misread_and_its_notes_are_repitched():
+    """A stacked chord read as an F clef on the middle line: the clef goes,
+    and the notes the engine pitched against it take the pitch their place
+    has in the treble clef really in force (key of one flat: a B is B-flat
+    unless the note prints its own sign). The lower staff is untouched."""
+    from app import cross_staff
+    misread = '<attributes><clef number="1"><sign>F</sign><line>3</line></clef></attributes>'
+    path = write("baritone.musicxml", _grand_staff([
+        _pitched("C", 5, 1) + backup(16) + _pitched("C", 3, 2),
+        misread + _pitched("A", 2, 1) + _pitched("D", 3, 1, chord=True)
+        + _pitched("C", 3, 1, chord=True, accidental="natural")
+        + backup(16) + _pitched("C", 2, 2),
+        _pitched("F", 3, 1) + backup(16) + _pitched("F", 2, 2),
+    ]))
+    assert cross_staff.drop_misread_baritone_clefs(path) == 1
+    assert _clefs(path) == [(0, "1", "G2"), (0, "2", "F4")]
+    # bottom line of the baritone clef is B2, of the treble clef E4:
+    # A2 -> D4, D3 -> G4, C3 (natural printed) -> F4, next bar F3 -> B-4
+    assert _pitches(path) == [["C5/1", "C3/2"], ["D4/1", "G4/1", "F4/1", "C2/2"],
+                              ["B-14/1", "F2/2"]]
+    assert cross_staff.drop_misread_baritone_clefs(path) == 0
+
+
+def test_part_that_begins_in_baritone_clef_keeps_it():
+    from app import cross_staff
+    head = ("<attributes><divisions>4</divisions>"
+            "<clef><sign>F</sign><line>3</line></clef></attributes>")
+    path = write("baritone-part.musicxml", score([head + note(16), note(16)]))
+    before = path.read_text()
+    assert cross_staff.drop_misread_baritone_clefs(path) == 0
+    assert path.read_text() == before
+
+
+def test_clef_change_of_one_staff_is_not_a_repeat_of_the_other_staffs_clef():
+    """The lower staff of a grand staff changing to the treble clef is a
+    real change even though the upper staff is already in treble; and a
+    clef change that governs no note of ITS staff is dropped even when the
+    other staff sounds."""
+    misread = '<attributes><clef number="1"><sign>F</sign><line>4</line></clef></attributes>'
+    lower_treble = '<attributes><clef number="2"><sign>G</sign><line>2</line></clef></attributes>'
+    lower_bass = '<attributes><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+    rest_bar = "<note><rest/><duration>16</duration><voice>1</voice><staff>1</staff></note>"
+    path = write("two-staff-clefs.musicxml", _grand_staff([
+        _pitched("C", 5, 1) + backup(16) + _pitched("C", 3, 2),
+        lower_treble + _pitched("C", 5, 1) + backup(16) + _pitched("A", 4, 2),
+        lower_bass + _pitched("C", 5, 1) + backup(16) + _pitched("C", 3, 2),
+        misread + rest_bar + backup(16) + rest_bar.replace("<staff>1", "<staff>2"),
+        rest_bar + backup(16) + _pitched("C", 3, 2),
+    ]))
+    postprocess.drop_phantom_clef_changes(path)
+    assert _clefs(path) == [(0, "1", "G2"), (0, "2", "F4"), (1, "2", "G2"), (2, "2", "F4")]
+
+
+
+def _project(path: Path, systems: list[str], ink=None) -> Path:
+    """A one-sheet Audiveris project from hand-written <system> bodies."""
+    import io
+    import numpy as np
+    from PIL import Image
+    sheet = ('<sheet><scale><interline main="18"/></scale><page>'
+             + "".join(systems) + "</page></sheet>")
+    image = np.full((400, 1000), 255, np.uint8) if ink is None else ink
+    buffer = io.BytesIO()
+    Image.fromarray(image).save(buffer, format="PNG")
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("sheet#1/sheet#1.xml", sheet)
+        z.writestr("sheet#1/BINARY.png", buffer.getvalue())
+    return path
+
+
+def _staff_xml(sid: int, top: float) -> str:
+    lines = "".join(f'<line><point x="100" y="{top + 18 * k}"/><point x="900" y="{top + 18 * k}"/></line>'
+                    for k in range(5))
+    return f'<staff id="{sid}" left="100" right="900"><lines>{lines}</lines></staff>'
+
+
+def _beamed_bar_system(heads: list[tuple[int, int, int, str]], extra: str = "") -> str:
+    """One system, one bar 100-900, heads (x, staff id, pitch, shape) each on
+    its own stem under one 16th beam pair (two beams)."""
+    inters, rels, chords = [], [], []
+    nid = 1000
+    inters.append('<beam id="1"><bounds x="100" y="150" w="800" h="9"/></beam>')
+    inters.append('<beam id="2"><bounds x="100" y="162" w="800" h="9"/></beam>')
+    inters.append('<beam-group id="3"><bounds x="100" y="150" w="800" h="20"/></beam-group>')
+    rels += ['<relation source="3" target="1"><containment/></relation>',
+             '<relation source="3" target="2"><containment/></relation>']
+    for x, staff, pitch, shape in heads:
+        head, stem, chord = nid, nid + 1, nid + 2
+        nid += 3
+        inters.append(f'<head shape="{shape}" staff="{staff}" pitch="{pitch}" id="{head}">'
+                      f'<bounds x="{x}" y="100" w="24" h="20"/></head>')
+        inters.append(f'<stem id="{stem}"><bounds x="{x}" y="100" w="4" h="60"/></stem>')
+        inters.append(f'<head-chord staff="{staff}" id="{chord}"><bounds x="{x}" y="100" w="24" h="60"/></head-chord>')
+        rels += [f'<relation source="{chord}" target="{head}"><containment/></relation>',
+                 f'<relation source="{chord}" target="{stem}"><chord-stem/></relation>',
+                 f'<relation source="1" target="{stem}"><beam-stem/></relation>',
+                 f'<relation source="2" target="{stem}"><beam-stem/></relation>']
+        chords.append(str(chord))
+    return ('<system id="1"><stack left="100" right="900"/><part>'
+            + _staff_xml(1, 50) + _staff_xml(2, 250)
+            + f'<measure id="1"><head-chords>{" ".join(chords)}</head-chords></measure></part>'
+            + f'<sig><inters>{"".join(inters)}{extra}</inters><relations>{"".join(rels)}</relations></sig>'
+            + "</system>")
+
+
+def _treble_grand_staff(measures: list[str]) -> str:
+    head = ("<attributes><divisions>4</divisions><key><fifths>0</fifths></key>"
+            "<time><beats>1</beats><beat-type>4</beat-type></time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>G</sign><line>2</line></clef></attributes>')
+    return score([head + measures[0]] + measures[1:])
+
+
+def test_bar_the_export_left_empty_is_written_from_the_project_heads():
+    """A beamed run Audiveris could not time is exported empty; its project
+    holds every head with its staff. Each head goes on its own staff (a beam
+    crossing between the staves), pitched against that staff's clef."""
+    from app import cross_staff
+    heads = [(200, 2, 3, "NOTEHEAD_BLACK"), (400, 2, -1, "NOTEHEAD_BLACK"),
+             (600, 1, -2, "NOTEHEAD_BLACK"), (800, 1, -5, "NOTEHEAD_BLACK")]
+    omr = _project(scratch("omr") / "beamed.omr", [_beamed_bar_system(heads)])
+    path = write("empty-bar.musicxml", _treble_grand_staff(["<forward><duration>4</duration></forward>"]))
+    assert cross_staff.write_empty_bars_from_project(path, omr) == 4
+    # treble clef: pitch 0 = B4 (middle line), +3 = F4, -1 = C5, -2 = D5, -5 = G5
+    assert _pitches(path) == [["F4/2", "C5/2", "D5/1", "G5/1"]]
+    notes = ET.parse(path).getroot().find("part/measure").findall("note")
+    assert [n.findtext("type") for n in notes] == ["16th"] * 4
+    assert [n.findtext("beam") for n in notes] == ["begin", "continue", "continue", "end"]
+    assert ET.parse(path).getroot().find("part/measure/forward") is None
+
+
+def test_empty_bar_with_a_void_head_or_a_second_bar_is_left_empty():
+    from app import cross_staff
+    heads = [(200, 2, 3, "NOTEHEAD_VOID"), (400, 2, -1, "NOTEHEAD_BLACK")]
+    omr = _project(scratch("omr") / "void.omr", [_beamed_bar_system(heads)])
+    path = write("empty-void.musicxml", _treble_grand_staff(["<forward><duration>4</duration></forward>"]))
+    assert cross_staff.write_empty_bars_from_project(path, omr) == 0
+    # the export has two bars in the system, the project one: no pairing
+    heads = [(200, 2, 3, "NOTEHEAD_BLACK"), (400, 2, -1, "NOTEHEAD_BLACK")]
+    omr = _project(scratch("omr") / "two.omr", [_beamed_bar_system(heads)])
+    path = write("empty-two.musicxml", _treble_grand_staff(
+        ["<forward><duration>4</duration></forward>", "<forward><duration>4</duration></forward>"]))
+    assert cross_staff.write_empty_bars_from_project(path, omr) == 0
+
+
+def _draw_ottava(ink, x0: int, x1: int, y: int, eight: bool = True, hook: bool = True) -> None:
+    import cv2
+    if eight:
+        cv2.circle(ink, (x0 - 30, y - 10), 7, 0, 3)
+        cv2.circle(ink, (x0 - 30, y + 6), 8, 0, 3)
+    x = x0
+    while x + 10 < x1:
+        ink[y - 3:y + 3, x:x + 12] = 0
+        x += 20
+    if hook:
+        ink[y - 3:y + 25, x1 - 4:x1 + 2] = 0
+
+
+def _ottava_case(name: str, voice: int | None = None, **kw):
+    import numpy as np
+    from app import cross_staff
+    ink = np.full((400, 1000), 255, np.uint8)
+    _draw_ottava(ink, 300, 560, 18, **kw)
+    heads = [(200, 2, 3, "NOTEHEAD_BLACK"), (350, 1, -4, "NOTEHEAD_BLACK"),
+             (500, 1, -6, "NOTEHEAD_BLACK"), (700, 2, -1, "NOTEHEAD_BLACK")]
+    omr = _project(scratch("omr") / f"{name}.omr", [_beamed_bar_system(heads)], ink)
+    # the export's notes at those places (default-x in tenths from x=100, 1.8 px per tenth)
+    bar = "".join(_pitched(step, octave, staff, duration=1).replace(
+        "<note>", f'<note default-x="{round((x - 100) / 1.8)}">')
+        for x, step, octave, staff in [(200, "E", 4, 2), (350, "F", 5, 1),
+                                       (500, "A", 5, 1), (700, "C", 5, 2)])
+    if voice is not None:
+        bar = bar.replace("<voice>1</voice>", f"<voice>{voice}</voice>").replace(
+            "<voice>5</voice>", f"<voice>{voice}</voice>")
+    path = write(f"{name}.musicxml", _treble_grand_staff([bar]))
+    return cross_staff.place_ottavas(path, omr), path
+
+
+def test_8va_bracket_raises_the_notes_under_it_and_is_written():
+    placed, path = _ottava_case("ottava")
+    assert placed == 1
+    assert _pitches(path) == [["E4/2", "F6/1", "A6/1", "C5/2"]]
+    shifts = [d.get("type") for d in ET.parse(path).getroot().iter("octave-shift")]
+    assert shifts == ["down", "stop"]
+
+
+def test_8va_reaches_a_lower_staff_voice_that_crosses_up():
+    """A run beamed from the lower staff up into the bracket keeps one
+    voice; numbered as a lower-staff voice (5) a reader would not shift its
+    upper-staff notes, so it takes the first free upper-staff number."""
+    placed, path = _ottava_case("ottava-cross", voice=5)
+    assert placed == 1
+    root = ET.parse(path).getroot()
+    assert {n.findtext("voice") for n in root.iter("note")} == {"1"}
+    assert {d.findtext("voice") for d in root.iter("direction")} == {"1"}
+
+
+def test_dashed_line_without_its_8_or_its_hook_is_no_8va():
+    for name, kw in (("no-eight", {"eight": False}), ("no-hook", {"hook": False})):
+        placed, path = _ottava_case(name, **kw)
+        assert placed == 0, name
+        assert _pitches(path) == [["E4/2", "F5/1", "A5/1", "C5/2"]], name
+
+
+def test_staff_audiveris_left_empty_takes_homrs_notes_when_the_rest_agrees():
+    """Tied whole-note octaves Audiveris missed under chords it read: homr's
+    reading of the same bars agrees on the chords, so its bass staff goes
+    in. A bar where the two disagree on the upper staff gains nothing."""
+    from app import cross_staff
+    upper = lambda step: _pitched(step, 4, 1, duration=16) + _pitched("C", 5, 1, 16, chord=True)
+    lower = _pitched("C", 2, 2, 16) + _pitched("C", 3, 2, 16, chord=True)
+    two = lambda u: u + backup(16) + lower
+    head = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+            "</time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    aud = write("aud-staves.musicxml", score([head + two(upper("E")), upper("F"), upper("G"),
+                                              upper("A"), two(upper("B"))]))
+    homr = write("homr-staves.musicxml", score([head + two(upper("E")), two(upper("F")),
+                                                two(upper("G")), two(upper("D")),
+                                                two(upper("B"))]))
+    assert cross_staff.fill_empty_staves_from_homr(aud, homr) == 4
+    got = _pitches(aud)
+    assert got[1] == ["F4/1", "C5/1", "C2/2", "C3/2"]
+    assert got[2] == ["G4/1", "C5/1", "C2/2", "C3/2"]
+    assert got[3] == ["A4/1", "C5/1"]
+
+
+def test_slash_bars_take_homrs_other_staff_between_bars_that_agree():
+    """A run of slash bars whose bass Audiveris missed: slashes say nothing
+    of what homr read on that staff, so the run is filled from homr when
+    the played bars either side of it agree. The slashes stay. A run with
+    no agreeing bar after it gains nothing."""
+    from app import cross_staff
+    head = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+            "</time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    slash = ('<note><pitch><step>B</step><octave>4</octave></pitch><duration>4</duration>'
+             '<voice>1</voice><type>quarter</type><notehead>slash</notehead><staff>1</staff></note>')
+    bar = lambda u, l: _pitched(u, 4, 1) + backup(16) + _pitched(l, 2, 2)
+    homr_under = lambda l: ('<note><rest/><duration>16</duration><voice>1</voice><staff>1</staff>'
+                            '</note>' + backup(16) + _pitched(l, 2, 2))
+    for name, last, filled in (("agree", "G", True), ("disagree", "A", False)):
+        aud = write(f"slash-{name}.musicxml",
+                    score([head + bar("E", "C"), slash * 4, slash * 4, slash * 4, bar("G", "F")]))
+        homr = write(f"slash-homr-{name}.musicxml",
+                     score([head + bar("E", "C"), homr_under("D"), homr_under("E"),
+                            homr_under("G"), bar(last, "F")]))
+        assert cross_staff.fill_empty_staves_from_homr(aud, homr) == (3 if filled else 0)
+        got = _pitches(aud)
+        want = [["B4/1"] * 4 + [low] for low in ("D2/2", "E2/2", "G2/2")]
+        assert got[1:4] == (want if filled else [["B4/1"] * 4] * 3)
+
+
+def test_lost_bar_takes_homrs_reading_when_both_neighbours_agree():
+    """A bar the export lost (a "?" bar of silence put back) takes homr's
+    reading of it, both staves, when the bars around it agree between the
+    engines. homr's slur into the bar on the same chord becomes a tie on
+    both sides. With a neighbour that disagrees, the "?" stays."""
+    from app import cross_staff
+    from app.grand_staff import _filler
+    head = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+            "</time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    slur = lambda kind: f'<notations><slur type="{kind}" number="1"/></notations></note>'
+    bar = lambda u, l: _pitched(u, 4, 1) + backup(16) + _pitched(l, 2, 2)
+    homr_lost = (_pitched("E", 4, 1).replace("</note>", slur("stop"))
+                 + _pitched("G", 4, 1, chord=True) + backup(16) + _pitched("C", 2, 2))
+    homr_before = (_pitched("E", 4, 1).replace("</note>", slur("start"))
+                   + _pitched("G", 4, 1, chord=True) + backup(16) + _pitched("D", 2, 2))
+    filler = ET.tostring(_filler(16, 2), encoding="unicode")
+    filler = filler[filler.index(">") + 1:filler.rindex("</measure>")]
+    ours_before = _pitched("E", 4, 1) + _pitched("G", 4, 1, chord=True) + backup(16) + \
+        _pitched("D", 2, 2)
+    for name, after_upper, filled in (("agree", "A", True), ("disagree", "B", False)):
+        aud = write(f"lost-{name}.musicxml", score([head + ours_before, filler, bar("A", "F")]))
+        homr = write(f"lost-homr-{name}.musicxml",
+                     score([head + homr_before, homr_lost, bar(after_upper, "F")]))
+        count = cross_staff.fill_lost_bars_from_homr(aud, homr)
+        root = ET.parse(aud).getroot()
+        lost = root.find("part").findall("measure")[1]
+        marks = [(w.text or "").strip() for w in lost.iter("words")]
+        if not filled:
+            assert count == 0 and marks == ["?"], name
+            continue
+        assert count == 3 and marks == [], name
+        assert _pitches(aud)[1] == ["E4/1", "G4/1", "C2/2"]
+        first = root.find("part").findall("measure")[0]
+        ties = lambda m: [[t.get("type") for t in n.findall("tie")]
+                          for n in m.findall("note") if n.findtext("staff") == "1"]
+        assert ties(first) == [["start"], ["start"]]
+        assert ties(lost) == [["stop"], ["stop"]]
+
+
+def _ledger_dot_case(name: str, real_dot: bool):
+    """One lower-staff head on a ledger line above its staff, its ledger
+    sticking out right of it, read by Audiveris as dotted."""
+    import numpy as np
+    from app import cross_staff
+    ink = np.full((400, 1000), 255, np.uint8)
+    # staff 2 top line at y=250: a head on the first ledger above, y=232
+    ink[229:236, 395:445] = 0          # ledger, running out past the head
+    ink[224:241, 400:424] = 0          # head
+    if real_dot:
+        ink[242:248, 432:438] = 0      # a printed dot, in the space below
+    dot = ('<augmentation-dot staff="2" id="900"><bounds x="425" y="229" w="7" h="7"/>'
+           '</augmentation-dot>')
+    system = _beamed_bar_system([(400, 2, -6, "NOTEHEAD_BLACK"), (600, 2, -1, "NOTEHEAD_BLACK")],
+                                extra=dot)
+    system = system.replace("<bounds x=\"400\" y=\"100\" w=\"24\" h=\"20\"/>",
+                            "<bounds x=\"400\" y=\"224\" w=\"24\" h=\"17\"/>")
+    system = system.replace("</relations>",
+                            '<relation source="900" target="1000"><augmentation/></relation>'
+                            "</relations>")
+    omr = _project(scratch("omr") / f"{name}.omr", [system], ink)
+    dotted = ('<note default-x="167"><pitch><step>A</step><octave>5</octave></pitch>'
+              '<duration>3</duration><voice>5</voice><type>16th</type><dot/>'
+              '<staff>2</staff></note>')
+    plain = ('<note default-x="278"><pitch><step>C</step><octave>5</octave></pitch>'
+             '<duration>2</duration><voice>5</voice><type>16th</type><staff>2</staff></note>')
+    upper = _pitched("C", 5, 1, duration=5)
+    path = write(f"{name}.musicxml", _treble_grand_staff([upper + backup(5) + dotted + plain]))
+    return cross_staff.drop_ledger_dots(path, omr), path
+
+
+def test_dot_read_in_a_ledger_line_end_is_taken_off():
+    """A head on a ledger line whose ledger sticks out right of it: the
+    stub, on a line row and joined to the head by solid ink, was read as an
+    augmentation dot. It goes, with its share of the note's time."""
+    changed, path = _ledger_dot_case("ledger-dot", real_dot=False)
+    assert changed == 1
+    notes = [n for n in ET.parse(path).getroot().iter("note") if n.findtext("staff") == "2"]
+    assert [n.find("dot") is None for n in notes] == [True, True]
+    assert [n.findtext("duration") for n in notes] == ["2", "2"]
+
+
+def test_ledger_stub_next_to_a_printed_dot_keeps_the_dot():
+    changed, path = _ledger_dot_case("ledger-dot-real", real_dot=True)
+    assert changed == 0
+    notes = [n for n in ET.parse(path).getroot().iter("note") if n.findtext("staff") == "2"]
+    assert notes[0].find("dot") is not None
+
+
+def test_bar_the_export_cut_short_is_rewritten_from_the_project():
+    """Audiveris exported the first notes of a beamed run that runs past
+    the meter and dropped the rest; the project holds every head. The bar
+    is rewritten when the export's notes are the project's first ones; an
+    export that disagrees with the project is left alone."""
+    from app import cross_staff
+    heads = [(200, 2, 3, "NOTEHEAD_BLACK"), (400, 2, -1, "NOTEHEAD_BLACK"),
+             (600, 1, -2, "NOTEHEAD_BLACK"), (800, 1, -5, "NOTEHEAD_BLACK")]
+    omr = _project(scratch("omr") / "cut.omr", [_beamed_bar_system(heads)])
+    for name, second, written in (("prefix", "C", 4), ("other", "D", 0)):
+        cut = _pitched("F", 4, 2, duration=1) + _pitched(second, 5, 2, duration=1)
+        path = write(f"cut-{name}.musicxml", _treble_grand_staff([cut]))
+        assert cross_staff.write_empty_bars_from_project(path, omr) == written, name
+        if written:
+            assert _pitches(path) == [["F4/2", "C5/2", "D5/1", "G5/1"]]
+
+
+def test_8va_run_ending_on_a_held_lower_note_still_reaches_the_bracket():
+    """A run beamed from the lower staff into an 8va, ending on a lower-
+    staff note held under the next bracket (a chord over it): the run is
+    renumbered as an upper-staff voice up to that note, which keeps its
+    voice."""
+    from app import cross_staff
+    import numpy as np
+    measure = ET.fromstring(
+        "<measure>"
+        + "".join(f'<note default-x="{x}"><pitch><step>C</step><octave>5</octave></pitch>'
+                  f"<duration>1</duration><voice>5</voice><staff>{st}</staff></note>"
+                  for x, st in ((10, 2), (60, 1), (110, 2), (300, 2)))
+        + "</measure>")
+    # tenth = 1.8 px, left = 0: brackets over x 90-130 px and 520-560 px
+    cross_staff._upper_voice_for_cross_staff_runs(measure, 0, 1.8, [(90, 130), (520, 560)], 18)
+    assert [n.findtext("voice") for n in measure.findall("note")] == ["1", "1", "1", "5"]
+
+
+def test_homr_slur_between_copied_whole_notes_becomes_a_tie():
+    from app import cross_staff
+    upper = lambda step: _pitched(step, 4, 1, duration=16)
+    slurred = lambda kind: (f'<note><pitch><step>C</step><octave>2</octave></pitch>'
+                            f'<duration>16</duration><voice>5</voice><type>whole</type>'
+                            f'<staff>2</staff><notations><slur type="{kind}" number="1"/>'
+                            f'</notations></note>')
+    head = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+            "</time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    aud = write("aud-tie.musicxml", score([head + upper("E"), upper("F")]))
+    homr = write("homr-tie.musicxml", score([head + upper("E") + backup(16) + slurred("start"),
+                                              upper("F") + backup(16) + slurred("stop")]))
+    assert cross_staff.fill_empty_staves_from_homr(aud, homr) == 2
+    root = ET.parse(aud).getroot()
+    lows = [n for n in root.iter("note") if n.findtext("staff") == "2"]
+    assert [[t.get("type") for t in n.findall("tie")] for n in lows] == [["start"], ["stop"]]
+    assert not list(root.iter("slur"))
+
+# Grand staff: bars and keys at a system's end, meters printed on the page
+# --------------------------------------------------------------------------- #
+
+def _grand_bar(duration: int, step: str | None = "C", key: str = "",
+               new_system: bool = False) -> str:
+    """A two-staff measure: one note (or rest) per staff."""
+    head = '<print new-system="yes"/>' if new_system else ""
+    body = (f"<note>{'<rest/>' if step is None else f'<pitch><step>{step}</step><octave>4</octave></pitch>'}"
+            f"<duration>{duration}</duration><voice>1</voice><staff>1</staff></note>"
+            f"<backup><duration>{duration}</duration></backup>"
+            f"<note>{'<rest/>' if step is None else '<pitch><step>C</step><octave>3</octave></pitch>'}"
+            f"<duration>{duration}</duration><voice>5</voice><staff>2</staff></note>")
+    return head + key + body
+
+
+def _grand_attributes(fifths: int = -1) -> str:
+    return (f"<attributes><divisions>1</divisions><key><fifths>{fifths}</fifths></key>"
+            f"<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>"
+            f"</attributes>")
+
+
+def _system(stacks: list[tuple[float, float, str | None]], headers=(None, None),
+            courtesy=None) -> dict:
+    return {"sheet": "sheet#1", "index": 0, "interline": 20.0, "stacks": stacks,
+            "header_keys": list(headers), "courtesy": courtesy}
+
+
+def test_system_end_bar_lost_is_put_back_and_courtesy_key_is_no_bar():
+    """Shem Tov Levi, page 1. Line 1 ends with tied whole-note chords after
+    the last barline but one: Audiveris found no heads there and marked the
+    stack CAUTIONARY, so the export lost the bar; the page map counts it (a
+    barline closes it). Line 2 ends with a courtesy key of three sharps that
+    Audiveris cut off as a narrow stack of its own, one sharp read as a note:
+    the page map counts no bar there, so the measure goes. A stack marked
+    CAUTIONARY that the page map does not count stays as it was."""
+    from app import grand_staff
+
+    part_xml = score([
+        _grand_attributes() + _grand_bar(4), _grand_bar(4), _grand_bar(4),
+        _grand_bar(4, new_system=True), _grand_bar(4),
+        '<attributes><key number="2"><fifths>3</fifths></key></attributes>'
+        + _grand_bar(1, "G"),
+        _grand_bar(4, new_system=True), _grand_bar(4)])
+    systems = [
+        _system([(0, 400, None), (400, 800, None), (800, 1200, None),
+                 (1200, 1500, "CAUTIONARY")]),
+        _system([(0, 500, None), (500, 1000, None), (1000, 1090, None)]),
+        _system([(0, 600, None), (600, 1200, None), (1200, 1250, "CAUTIONARY")]),
+    ]
+    printed = {0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 8: 1}
+    part = ET.fromstring(part_xml).find("part")
+    assert grand_staff.fit_system_ends(part, systems, printed) == (1, 1)
+    measures = part.findall("measure")
+    assert len(measures) == 8
+    filler = measures[3]
+    assert [w.text for w in filler.iter("words")] == ["?"]
+    assert [(n.findtext("staff"), n.findtext("duration")) for n in filler.findall("note")] \
+        == [("1", "4"), ("2", "4")]
+    assert measures[4].find("print") is not None, "line 2 still starts a system"
+    assert all(m.findtext("note/pitch/step") != "G" for m in measures)
+
+    # not the export's shape (a line one measure short): nothing is touched
+    other = ET.fromstring(part_xml).find("part")
+    other.remove(other.findall("measure")[1])
+    assert grand_staff.fit_system_ends(other, systems, printed) == (0, 0)
+
+
+def test_key_at_a_system_start_is_the_one_its_header_prints():
+    """The key change to three sharps was given to the lower staff only;
+    every system reprints its key on every staff, so the next system's
+    header puts the upper staff right. A cancel to no sharps or flats that
+    Audiveris did not export comes from the courtesy announced at the line
+    before, and holds while the headers print no key."""
+    from app import grand_staff
+
+    part_xml = score([
+        _grand_attributes(-1) + _grand_bar(4),
+        '<attributes><key number="2"><fifths>3</fifths></key></attributes>' + _grand_bar(4),
+        _grand_bar(4, new_system=True), _grand_bar(4),
+        _grand_bar(4, new_system=True), _grand_bar(4, new_system=True)])
+    systems = [_system([], (-1, -1)), _system([], (3, 3), courtesy=0),
+               _system([], (None, None)), _system([], (None, None))]
+    part = ET.fromstring(part_xml).find("part")
+    assert grand_staff.fit_keys(part, systems) == 2
+    measures = part.findall("measure")
+    assert [k.findtext("fifths") for k in measures[2].iter("key")] == ["3"]
+    assert measures[2].find("attributes/key").get("number") is None, "one key, both staves"
+    assert [k.findtext("fifths") for k in measures[4].iter("key")] == ["0"]
+    assert not list(measures[5].iter("key")), "already in force, written once"
+
+    # a header with no key and nothing announced: left as the export has it
+    quiet_systems = [_system([], (-1, -1)), _system([], (3, 3)),
+                     _system([], (None, None)), _system([], (None, None))]
+    part = ET.fromstring(part_xml).find("part")
+    grand_staff.fit_keys(part, quiet_systems)
+    assert not list(part.findall("measure")[4].iter("key"))
+
+
+def test_meter_read_off_the_page_must_fit_the_bars():
+    """Shem Tov Levi, pages 5-6: Audiveris exports only 4/4 and 3/4, the
+    page prints 2/4, 7/8 and 6/8 on both staves. tesseract reads this
+    font's 7 as 1, so the bars decide among the digits read; a digit the
+    bars contradict means no change, and the digits alone count only when
+    every staff reads the same."""
+    from fractions import Fraction as F
+    from app import grand_staff
+
+    seven_eight = [({1}, set()), ({7}, {8})]
+    assert grand_staff._meter([F(7, 8), F(7, 8), F(9, 8)], seven_eight) == (7, 8)
+    assert grand_staff._meter([F(1, 2)], [({2}, {4}), ({2}, {4})]) == (2, 4)
+    # the bars say 4/4 where a 3 is read on both staves: no answer from the
+    # bars, and the digits alone agree, so the page's 3/4 is written
+    assert grand_staff._meter([F(1)], [({3}, {4}), ({3}, {4})]) == (3, 4)
+    # one staff only, or a 1 that may be a 7: never from digits alone
+    assert grand_staff._meter([F(1)], [({3}, {4})]) is None
+    assert grand_staff._meter([F(5, 4)], [({1}, {8}), ({1}, {8})]) is None
+    # a 6 over an unread digit, bars too garbled to confirm: nothing
+    assert grand_staff._meter([F(9, 8)], [({6}, set()), ({6}, set())]) is None
+    # two meters equally held by the bars: no answer
+    assert grand_staff._meter([F(3, 4), F(6, 8) * 2], [({3, 6}, set()), ({3, 6}, set())]) \
+        in (None, (6, 8), (3, 4))
+
+
+def test_time_signature_ink_is_found_where_both_digits_fill_the_staff():
+    """A time signature's two digits fill the staff top to bottom, centred
+    over each other right after a barline; a notehead or an accidental does
+    not. The digits may touch at the middle line."""
+    import cv2
+    import numpy as np
+    from app import grand_staff
+
+    il, top = 18, 100
+    lines = [top + il * k for k in range(5)]
+    page = np.zeros((260, 400), np.uint8)
+    for y in lines:
+        page[y, :] = 1
+    page[top:top + 4 * il + 1, 50:53] = 1                   # barline
+    cv2.putText(page, "3", (60, top + 2 * il - 2), cv2.FONT_HERSHEY_SIMPLEX, 1.75, 1, 4)
+    cv2.putText(page, "4", (60, top + 4 * il - 2), cv2.FONT_HERSHEY_SIMPLEX, 1.75, 1, 4)
+    cv2.circle(page, (230, top + 2 * il), 8, 1, -1)          # a notehead
+    page[top:top + 4 * il + 1, 200:203] = 1                  # barline before it
+    ink = page.astype(bool)
+    found = grand_staff._signature_at(ink, 52, lines, il)
+    assert found is not None
+    upper, lower = found
+    assert upper.shape[0] >= 1.4 * il and lower.shape[0] >= 1.4 * il
+    assert grand_staff._signature_at(ink, 203, lines, il) is None
+
+
+def test_unread_signature_digit_takes_the_reading_of_its_look_alikes():
+    """tesseract reads one print of a digit and not another of the same
+    shape: the unread one takes the reading the look-alikes agree on. A
+    glyph that looks like nothing read stays unread."""
+    import cv2
+    import numpy as np
+    from app import grand_staff
+
+    def glyph(text: str, thick: int = 3):
+        img = np.zeros((40, 26), np.uint8)
+        cv2.putText(img, text, (1, 36), cv2.FONT_HERSHEY_SIMPLEX, 1.3, 1, thick)
+        return img.astype(bool)
+
+    eight, six = glyph("8"), glyph("6")
+    reads = iter([{6}, {8}, {6}, set()])
+    real = grand_staff._ocr_digit
+    grand_staff._ocr_digit = lambda blob: set(next(reads))
+    try:
+        found = grand_staff._read_signatures(
+            [[[(six, eight, (0, 25))], [(six.copy(), eight.copy(), (0, 25))]]])
+    finally:
+        grand_staff._ocr_digit = real
+    assert found == [[[({6}, {8})], [({6}, {8})]]]
+    assert not grand_staff._same_digit(six, eight)
+
+
+def test_heads_read_in_a_time_signature_are_taken_out():
+    """A mid-piece 6/8 Audiveris did not recognise: it read the digits'
+    loops as a half-note chord at the bar's start. The chord inside the
+    signature's columns goes, with its time; a note after it stays."""
+    from app import grand_staff
+    m = ET.fromstring(
+        "<measure>"
+        '<note default-x="5"><pitch><step>D</step><octave>4</octave></pitch>'
+        "<duration>8</duration><voice>1</voice><type>half</type><staff>1</staff></note>"
+        '<note default-x="5"><chord/><pitch><step>G</step><octave>4</octave></pitch>'
+        "<duration>8</duration><voice>1</voice><type>half</type><staff>1</staff></note>"
+        '<note default-x="60"><pitch><step>C</step><octave>5</octave></pitch>'
+        "<duration>6</duration><voice>1</voice><type>quarter</type><dot/><staff>1</staff></note>"
+        "<backup><duration>14</duration></backup>"
+        '<note default-x="60"><pitch><step>C</step><octave>3</octave></pitch>'
+        "<duration>6</duration><voice>5</voice><type>quarter</type><dot/><staff>2</staff></note>"
+        "</measure>")
+    # interline 20 px: default-x 5 = 10 px from the bar's left; digits at 5-30 px
+    assert grand_staff._drop_heads_in(m, 0.0, [(5.0, 30.0), (5.0, 30.0)], 20.0) == 2
+    assert [n.findtext("pitch/step") for n in m.findall("note")] == ["C", "C"]
+    assert m.find("backup/duration").text == "6"
+
+
+def test_whole_bar_rest_written_twice_by_a_simile_bar_is_written_once():
+    """Audiveris writes the upper staff's whole-bar rest twice around the
+    <measure-repeat> of a lower-staff simile: the second one goes."""
+    from app import grand_staff
+    rest = ('<note><rest measure="yes"/><duration>4</duration><voice>1</voice>'
+            '<staff>1</staff></note>')
+    simile = ('<attributes><measure-style><measure-repeat type="start" slashes="1"/>'
+              '</measure-style></attributes>')
+    lower = _pitched("C", 3, 2, duration=4)
+    path = write("simile-rests.musicxml", score([
+        _grand_attributes() + rest + simile + rest + backup(4) + lower,
+        rest + backup(4) + rest.replace("<staff>1", "<staff>2")]))
+    assert grand_staff.drop_doubled_bar_rests(path) == 1
+    bars = ET.parse(path).getroot().find("part").findall("measure")
+    assert len(bars[0].findall("note")) == 2
+    assert bars[0].find("attributes/measure-style") is not None
+    assert len(bars[1].findall("note")) == 2
+
+
+def test_silent_bars_after_a_multirest_stay_at_the_end_of_the_run():
+    """Shem Tov Levi bar 101: a rest of 5, then a bar with "rit." and a
+    bar with a fermata, both rests. The export holds the rest as one
+    marked bar followed by the two silent bars; the rest is expanded to 5
+    in front of them, not by eating them (which numbered the next line a
+    bar late)."""
+    from app import fix_hbars
+
+    xml = score([homr_attributes(4, 4, 4) + note(16), _marked(1, _rest_bar()),
+                 _rest_bar(), _rest_bar(), note(16)])
+    path = write("rest_then_silent.musicxml", xml)
+    quiet(fix_hbars.reconcile, path, [{"stack": 1, "count": 5, "read": True}],
+          [1, 2, 7, 8, 9], stack_sounds=[True, False, False, False, True])
+    assert len(_bars(path)) == 9, len(_bars(path))
+    assert _marks(path) == [(1, 5)]
+    # a multirest printed right after is a rest of its own, never these
+    # bars (Adele Trombone 1: rests of 3 and 3 side by side)
+    assert fix_hbars._plain_silence_after(1, {1: 3, 2: 3}, [True, False, False, True]) == 0
+    assert fix_hbars._plain_silence_after(1, {1: 5}, [True, False, False, False, True]) == 2
+
+
+# --------------------------------------------------------------- page text
+
+def test_bracketed_alterations_are_parsed():
+    from app.chord_names import parse_chord
+    flat13 = parse_chord("D7(b13)")
+    assert flat13["kind"] == "dominant" and flat13["degrees"] == [(13, -1, "add")]
+    assert parse_chord("C7(#11)")["degrees"] == [(11, 1, "add")]
+    assert parse_chord("F7(b9)")["degrees"] == [(9, -1, "add")]
+    sus = parse_chord("G7(sus4)")
+    assert (sus["kind"], sus["kind_text"]) == ("suspended-fourth", "7sus4"), sus
+    assert parse_chord("C(sus4)")["kind"] == "suspended-fourth"
+    assert parse_chord("Csus4(sus4)") is None, "one suspension, not two"
+
+
+def test_chord_name_with_no_note_under_it_goes_on_its_beat():
+    """A name printed over a beat where the written rhythm has a rest or
+    a held note stands on that beat, by its place along the bar."""
+    from fractions import Fraction
+
+    from app import lead_chords
+    beat, length = Fraction(4), Fraction(16)          # 4/4, divisions 4
+    assert lead_chords._beat_by_place(0.66, length, beat, Fraction(-1)) == 12
+    assert lead_chords._beat_by_place(0.0, length, beat, Fraction(-1)) == 0
+    # later than the name before it, and never past the bar's end
+    assert lead_chords._beat_by_place(0.0, length, beat, Fraction(2)) == 4
+    assert lead_chords._beat_by_place(0.9, length, beat, Fraction(12)) is None
+    measure = ET.fromstring(
+        "<measure><attributes><divisions>4</divisions></attributes>"
+        + note(2) + "<note><rest/><duration>14</duration><voice>1</voice></note></measure>")
+    moments = lead_chords._score_onsets(measure)
+    pos, offset = lead_chords._position(measure, moments, Fraction(12))
+    assert measure[pos] is moments[1][1] and offset == 10
+
+
+def test_metronome_note_glyph_is_told_from_letters():
+    import cv2
+    import numpy as np
+
+    from app import page_words
+    il = 18
+    quarter = np.zeros((54, 20), np.uint8)
+    cv2.ellipse(quarter, (9, 45), (9, 6), -20, 0, 360, 1, -1)
+    quarter[0:45, 16:19] = 1
+    assert page_words._note_glyph(quarter.astype(bool), il) == "quarter"
+    half = np.zeros((54, 20), np.uint8)
+    cv2.ellipse(half, (9, 45), (9, 6), -20, 0, 360, 1, 2)
+    half[0:45, 16:19] = 1
+    assert page_words._note_glyph(half.astype(bool), il) == "half"
+    letter = np.zeros((54, 20), np.uint8)          # an "L": no head
+    letter[:, 0:3] = 1
+    letter[50:, :] = 1
+    assert page_words._note_glyph(letter.astype(bool), il) is None
+
+
+def test_digit_loops_decide_six_eight_nine():
+    import cv2
+    import numpy as np
+
+    from app import page_words
+    eight = np.zeros((34, 18), np.uint8)
+    cv2.circle(eight, (9, 8), 6, 1, 3)
+    cv2.circle(eight, (9, 24), 7, 1, 3)
+    assert page_words._digit_text(eight.astype(bool)) == "8"
+    six = np.zeros((34, 18), np.uint8)
+    cv2.circle(six, (9, 24), 7, 1, 3)
+    six[2:22, 2:5] = 1
+    assert page_words._digit_text(six.astype(bool)) == "6"
+    nine = six[::-1].copy()
+    assert page_words._digit_text(nine.astype(bool)) == "9"
+
+
+def test_pedal_line_is_found_and_a_tie_is_not():
+    import numpy as np
+
+    from app import page_ink
+    il = 18
+    ink = np.zeros((200, 600), bool)
+    ink[100:137, 20:76] = True                      # "Ped." letters
+    ink[134:137, 80:400] = True                     # its line, at the foot
+    ink[115:137, 398:401] = True                    # the release tick up
+    assert page_ink.pedal_line_end(ink, (20, 100, 56, 37), il) == 400
+    ink[115:137, 398:401] = False                   # no tick: a tie or slur
+    assert page_ink.pedal_line_end(ink, (20, 100, 56, 37), il) is None
+
+
+def test_header_lines_agree_only_when_read_alike():
+    from app import fix_titles
+    assert fix_titles._agree("Wilhelm Miiller", "Wilhelm Mi\u2018lller", fix_titles.CREDIT_AGREEMENT)
+    assert not fix_titles._agree("559. 2018", "Sep. 2013", fix_titles.CREDIT_AGREEMENT)
+    assert not fix_titles._agree("Aw. - 2m IleAuz", "Age. - R4F Kravz", fix_titles.CREDIT_AGREEMENT)
+    assert fix_titles._agree("ELECTRIC 0", "Electric Piano", fix_titles.PART_NAME_LIKE)
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()

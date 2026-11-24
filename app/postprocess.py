@@ -352,9 +352,18 @@ def drop_phantom_clef_changes(result_path: Path) -> int:
     def value(el) -> str:
         return "".join(f"{c.tag}={c.text}" for c in el)
 
+    # A clef belongs to one staff of a grand staff (its `number`): the
+    # lower staff's treble clef is not a repeat of the upper staff's.
     def changes(measure, tag):
-        return [(attrs, attrs.find(tag)) for attrs in measure.findall("attributes")
-                if attrs.find(tag) is not None]
+        return [(attrs, el) for attrs in measure.findall("attributes")
+                for el in attrs.findall(tag)]
+
+    def staff_of(el):
+        return el.get("number")
+
+    def sounds_on(note, staff) -> bool:
+        return note.find("rest") is None and (
+            staff is None or (note.findtext("staff") or "1").strip() == staff)
 
     def tidy(measure):
         for attrs in list(measure.findall("attributes")):
@@ -372,11 +381,12 @@ def drop_phantom_clef_changes(result_path: Path) -> int:
                 if i == 0 or not silent[i]:
                     continue
                 for attrs, change in changes(measure, tag):
+                    staff = staff_of(change)
                     governs = False
                     for later in measures[i + 1:]:
-                        if changes(later, tag):
+                        if any(staff_of(c) == staff for _, c in changes(later, tag)):
                             break
-                        if any(n.find("rest") is None for n in later.findall("note")):
+                        if any(sounds_on(n, staff) for n in later.findall("note")):
                             governs = True
                             break
                     if not governs:
@@ -384,16 +394,25 @@ def drop_phantom_clef_changes(result_path: Path) -> int:
                         removed += 1
                 tidy(measure)
 
-        # 2. a declaration of what is already in force
+        # 2. a declaration of what is already in force (on every staff it
+        # is for: a key for both staves after one for staff 2 alone is
+        # news to staff 1)
         for tag in ("clef", "key"):
-            current = None
+            current: dict = {}
             for i, measure in enumerate(measures):
                 for attrs, change in changes(measure, tag):
-                    if i > 0 and value(change) == current:
+                    staff, v = change.get("number"), value(change)
+                    if staff is None:
+                        same = current.get(None) == v and all(c == v for c in current.values())
+                    else:
+                        same = current.get(staff, current.get(None)) == v
+                    if i > 0 and same:
                         attrs.remove(change)
                         removed += 1
+                    elif staff is None:
+                        current = {None: v}
                     else:
-                        current = value(change)
+                        current[staff] = v
                 tidy(measure)
 
         # 3. a hold inside silence
@@ -996,10 +1015,14 @@ def tidy_credits(tree) -> int:
             if parts:
                 set_text(credit, text)
         k = _credit_key(text)
+        # The title fix_titles places (centred, title size) was read by a
+        # vote of several reads: a short one ("Mein!") is no junk.
+        voted_title = any(w.get("justify") == "center" and w.get("font-size") == "22"
+                          for w in credit.findall("credit-words"))
         # The work title is drawn from <work-title>; a credit that only
         # repeats it (the same line in capitals) would show twice.
-        if not text or _credit_junk(text) or k in later_pages or is_part_name(k) \
-                or (title_key and k == title_key):
+        if not text or (_credit_junk(text) and not voted_title) or k in later_pages \
+                or is_part_name(k) or (title_key and k == title_key):
             root.remove(credit)
             removed += 1
             continue

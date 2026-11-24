@@ -62,6 +62,8 @@ if str(APP_DIR) not in sys.path:
 # and test_chord_chart)
 from chord_names import (  # noqa: E402,F401
     FLATS, Names, System, harmony_xml, ocr, page_names, parse_chord)
+# the slash finder is shared with the melodic pipeline's slash-bar step
+from slash_bars import read_slashes  # noqa: E402
 
 # ------------------------------------------------------------ one system
 
@@ -74,41 +76,6 @@ def _bounds(el: ET.Element) -> tuple[float, float, float, float] | None:
 
 
 # ---------------------------------------------------------------- slashes
-
-def read_slashes(system: System, blocked: list[tuple[float, float]]) -> list[dict]:
-    """Every slash of one staff: {x, x1, cx, top, foot, open}. `x` is
-    where its foot starts, at the left. An open slash (two strokes side by
-    side) lasts a half bar when narrow and a whole one when wide."""
-    il = system.il
-    row0 = int(1.6 * il)
-    band = system.band(-row0, 5.6 * il).astype(np.uint8)
-    n = max(int(1.5 * il / 1.414), 5)
-    kernel = np.eye(n, dtype=np.uint8)[::-1].copy()        # rising to the right
-    opened = cv2.morphologyEx(band, cv2.MORPH_OPEN, kernel)
-    count, _lab, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
-    strokes = []
-    for i in range(1, count):
-        x, y, w, h, _area = (int(v) for v in stats[i])
-        mid = y + h / 2 - row0
-        cx = system.x0 + x + w / 2
-        # a slash runs from the second line to the fourth; a flag, the
-        # stroke of a clef or of a 4 is shorter, taller or off the middle
-        if 1.7 * il <= h <= 2.75 * il and 1.0 * il <= w <= 3.0 * il and abs(mid - 2 * il) < 0.6 * il \
-                and not any(a - 0.2 * il <= cx <= b + 0.2 * il for a, b in blocked):
-            strokes.append({"x": float(system.x0 + x), "x1": float(system.x0 + x + w), "cx": cx,
-                            "top": y - row0, "foot": y + h - row0, "open": None})
-    strokes.sort(key=lambda s: s["x"])
-    out: list[dict] = []
-    for s in strokes:
-        if out and s["x"] - out[-1]["x"] < 2.1 * il and out[-1]["open"] is None:
-            first = out[-1]
-            first["open"] = "half" if s["x"] - first["x"] < 1.4 * il else "whole"
-            first["x1"] = s["x1"]
-            first["cx"] = (first["x"] + s["x1"]) / 2
-        else:
-            out.append(s)
-    return out
-
 
 def _dot_after(system: System, edge: float, repeat_dots: list[tuple[float, float]]) -> bool:
     """A dot in the space above the middle line, just right of a slash."""

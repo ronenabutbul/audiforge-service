@@ -127,9 +127,14 @@ def parse_chord(text: str) -> dict | None:
     # "m(maj7)" is a quality written with a bracket, not an alteration
     if paren and s in QUALITIES:
         paren = None
+    sus = ""
     if paren:
         for part in re.split(r"[,\s]+", paren.group(1)):
             if not part:
+                continue
+            # "C7(sus4)": the suspension in brackets is the quality's own
+            if re.fullmatch(r"sus[24]?", part) and not sus:
+                sus = part if part != "sus" else "sus4"
                 continue
             m = re.match(r"^(add|no|omit)?(bb|b|##|#)?(\d{1,2})$", part)
             if not m or not 2 <= int(m.group(3)) <= 13:
@@ -150,6 +155,10 @@ def parse_chord(text: str) -> dict | None:
         acc = sign if sign != "add" else ""
         chord["degrees"].insert(0, (degree, ALTER[acc], "add"))
         s = s[:tail.start()]
+    if sus:
+        if "sus" in s:
+            return None
+        s += sus
     kind = QUALITIES.get(s) or QUALITIES.get(s.lower())
     if kind is None:
         return None
@@ -173,6 +182,8 @@ def tidy(raw: str) -> str:
     # "sus" in a bold scanned face: the s's bowls fill in (saus, sas, 8us)
     s = re.sub(r"(?<=[A-G#b\d])(?:sa|8)us|(?<=[A-G#b\d])sas(?=[24]|$)", "sus", s)
     s = re.sub(r"sus[d8a]$", "sus4", s)                   # the 4 of sus4 read as a d
+    # small raised "(sus4)": the u lost between the two s's
+    s = re.sub(r"(?<=[A-G#b\d(])ss(?=[24]\)?$)", "sus", s)
     s = re.sub(r"(?<=[A-G#b])[85]/9", "6/9", s)            # the stacked 6 of 6/9 (no 8/9 or 5/9 chord)
     s = re.sub(r"m\(maj7?\)?|mi\(?maj", lambda m: m.group(0).replace("i", ""), s)   # Bm(maj7) Bmimaj7
     if s.count("(") > s.count(")"):
@@ -270,7 +281,7 @@ class Names:
         cv2.floodFill(padded, None, (0, 0), 0)
         hole = padded[1:-1, 1:-1].astype(bool)
         if hole.sum() < 0.01 * h * w:
-            return None
+            return "#" if self._filled_sharp(g) else None
         hy = np.nonzero(hole.any(axis=1))[0]
         hx = np.nonzero(hole.any(axis=0))[0]
         tall = np.array([max((b - a for a, b in _runs(g[:, x])), default=0) for x in range(w)])
@@ -280,7 +291,10 @@ class Names:
         # the middle; the right one stands out at the top, the left one at
         # the foot. (A bold d also has a window and a tall right stroke, but
         # its left side is only the bowl, and its window sits low.)
+        # (the window is small: a D drawn in one stroke, its bowl the
+        # height of the letter, has the two uprights but a wide window)
         if left >= 0.75 * h and right >= 0.75 * h and hy.min() >= 0.15 * h \
+                and hole.sum() <= 0.15 * h * w \
                 and hy.max() <= 0.75 * h and np.ptp(hy) <= 0.5 * h \
                 and hx.min() >= 0.1 * w and hx.max() <= 0.9 * w \
                 and g[:k, int(0.5 * w):].any() and g[-k:, :int(0.5 * w) + 1].any():
@@ -291,6 +305,110 @@ class Names:
                 and hy.mean() > 0.5 * h and not g[:k, int(0.55 * w):].any() and right < 0.75 * h:
             return "b"
         return None
+
+
+    def _filled_sharp(self, g: np.ndarray) -> bool:
+        """A bold sharp whose window filled in with ink: two uprights
+        side by side, the right one standing higher and the left one
+        reaching lower (the sharp leans), joined only by the cross bars
+        in the middle. A letter with two uprights (H, M, U) has them
+        level, top and foot."""
+        h, w = g.shape
+        spans = []
+        for x in range(w):
+            runs = _runs(g[:, x])
+            a, b = max(runs, key=lambda r: r[1] - r[0], default=(0, 0))
+            spans.append((b - a, a, b))
+        long = [x for x in range(w) if spans[x][0] >= 0.5 * h]
+        if not long:
+            return False
+        groups: list[list[int]] = []
+        for x in long:
+            if groups and x - groups[-1][-1] <= 1:
+                groups[-1].append(x)
+            else:
+                groups.append([x])
+        if len(groups) != 2:
+            return False
+        left, right = ([spans[x] for x in grp] for grp in groups)
+        l_top, l_foot = min(s[1] for s in left), max(s[2] for s in left)
+        r_top, r_foot = min(s[1] for s in right), max(s[2] for s in right)
+        between = g[:, groups[0][-1] + 1:groups[1][0]]
+        rows = np.nonzero(between.any(axis=1))[0]
+        return r_top <= l_top - 0.1 * h and l_foot >= r_foot \
+            and rows.size > 0 and rows.min() >= 0.15 * h and rows.max() <= 0.85 * h \
+            and between.any(axis=1).mean() < 0.5
+
+
+    def piece(self, p: dict, xa: int, xb: int) -> dict | None:
+        """The ink of part p between its columns xa and xb, as a part."""
+        g = self.lab[p["y"]:p["y"] + p["h"], p["x"] + xa:p["x"] + xb] == p["i"]
+        rows = np.nonzero(g.any(axis=1))[0]
+        if not rows.size:
+            return None
+        return {"i": p["i"], "x": p["x"] + xa, "y": p["y"] + int(rows[0]), "w": xb - xa,
+                "h": int(rows[-1] - rows[0] + 1)}
+
+    def slashed_o(self, p: dict, cap: float) -> bool:
+        """A half-diminished sign: a ring with a stroke through it, out at
+        the top right and the bottom left. A plain o, a 0, a 6 or a 9 has
+        its corners clear, a d or an a its window off the middle."""
+        h, w = p["h"], p["w"]
+        if not 0.3 * cap <= h <= cap or not 0.6 * h <= w <= 1.6 * h:
+            return False
+        g = self.lab[p["y"]:p["y"] + h, p["x"]:p["x"] + w] == p["i"]
+        padded = np.pad((~g).astype(np.uint8), 1, constant_values=1)
+        cv2.floodFill(padded, None, (0, 0), 0)
+        hole = padded[1:-1, 1:-1].astype(bool)
+        if hole.sum() < 0.05 * h * w:
+            return False
+        hy, hx = np.nonzero(hole)
+        if not (0.3 * h < hy.mean() < 0.7 * h and 0.3 * w < hx.mean() < 0.7 * w):
+            return False
+        ky, kx = max(int(0.2 * h), 1), max(int(0.2 * w), 1)
+        return bool(g[:ky, -kx:].any() and g[-ky:, :kx].any()
+                    and not g[:ky, :kx].any() and not g[-ky:, -kx:].any())
+
+    def split_signs(self, tok: list[dict], cap: float) -> list[dict]:
+        """A sign printed touching its neighbour (the sharp of F#ø7 run
+        into the ø, the B of Bø7 into it): a part wider than a sign is
+        cut at its thinnest column, and kept cut only when one side is a
+        sharp, a flat or a half-diminished sign by its shape. A bracket
+        run into the sign it opens ("(b13)" in small raised print) is
+        narrower than a capital but taller than wide: it is cut the same
+        way, with its own narrower margins."""
+        out = []
+        for p in tok:
+            bracketed = p["h"] >= 0.4 * cap and p["w"] >= 0.35 * cap and p["h"] >= 1.5 * p["w"]
+            if (p["w"] < 0.9 * cap and not bracketed) or p["h"] < 0.4 * cap:
+                out.append(p)
+                continue
+            g = self.lab[p["y"]:p["y"] + p["h"], p["x"]:p["x"] + p["w"]] == p["i"]
+            ink = g.sum(axis=0)
+            edge = max(int(0.25 * cap), 2) if p["w"] >= 0.9 * cap else max(int(0.3 * p["w"]), 2)
+            best = None
+            for x in range(edge, p["w"] - edge):
+                if ink[x] <= 0.2 * p["h"] and (best is None or ink[x] < ink[best]):
+                    best = x
+            done = False
+            if best is not None:
+                a, b = self.piece(p, 0, best), self.piece(p, best, p["w"])
+                if a and b:
+                    sa = self.accidental(a, cap) or ("ø" if self.slashed_o(a, cap) else None)
+                    sb = "ø" if self.slashed_o(b, cap) else None
+                    if bracketed and not sa and not sb:
+                        # the sign is the bracket's right side: "(" is no sign
+                        sb = self.accidental(b, cap)
+                    if sa or sb:
+                        if sa:
+                            a["sign"] = sa
+                        if sb:
+                            b["sign"] = sb
+                        out += [a, b]
+                        done = True
+            if not done:
+                out.append(p)
+        return out
 
 
 _OCR_SEEN: dict[tuple, str] = {}
@@ -314,23 +432,69 @@ def ocr(img: Image.Image, single: bool, white: str) -> str:
     return _OCR_SEEN[key]
 
 
+def ocr_sure(img: Image.Image, white: str) -> tuple[str, float]:
+    """One character and how sure tesseract is of it (0 to 100)."""
+    key = (hashlib.md5(img.tobytes()).hexdigest(), img.size, "sure", white)
+    if key in _OCR_SEEN:
+        text, conf = _OCR_SEEN[key].split("\t")
+        return text, float(conf)
+    env = dict(os.environ)
+    if TESSDATA.exists():
+        env["TESSDATA_PREFIX"] = str(TESSDATA)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/c.png"
+        img.save(path)
+        r = subprocess.run(
+            [TESSERACT, path, "-", "--psm", "10", "-l", "eng",
+             "-c", f"tessedit_char_whitelist={white}", "tsv"],
+            capture_output=True, text=True, env=env)
+    text, conf = "", -1.0
+    for line in r.stdout.splitlines()[1:]:
+        f = line.split("\t")
+        if len(f) >= 12 and f[11].strip():
+            text, conf = f[11].strip(), float(f[10])
+    _OCR_SEEN[key] = f"{text}\t{conf}"
+    return text, conf
+
+
 WHITE = "ABCDEFGMNadgijmnosu0123456789()/+-."
 DIGITS = "0123456789"
+# how sure tesseract must be of a root letter read again alone (0 to 100)
+ROOT_SURE = 60
 
 
 def letter_height(systems: list[System], all_names: list[Names]) -> float | None:
     """The height of a capital in the chord names of a page: the height
     most pieces of ink above the staves share."""
-    hs = []
+    hs, firsts = [], []
     for s, names in zip(systems, all_names):
         floor = names.box.shape[0]
-        hs += [p["h"] for p in names.parts
-               if 0.8 * s.il < p["h"] < 3.0 * s.il and p["w"] < 3.0 * s.il
-               and p["y"] + p["h"] < floor - 1 and p["y"] > floor - 6.0 * s.il]
+        mine = sorted((p for p in names.parts
+                       if 0.8 * s.il < p["h"] < 3.0 * s.il and p["w"] < 3.0 * s.il
+                       and p["y"] + p["h"] < floor - 1 and p["y"] > floor - 6.0 * s.il),
+                      key=lambda p: p["x"])
+        hs += [p["h"] for p in mine]
+        # the first letter of each word: a name starts with its capital
+        reach = None
+        for p in mine:
+            if reach is None or p["x"] - reach >= 0.75 * s.il:
+                firsts.append(p["h"])
+            reach = p["x"] + p["w"] if reach is None else max(reach, p["x"] + p["w"])
     if not hs:
         return None
+    # In a jazz font the small raised figures and the lower-case letters
+    # (the 7 of Bm7, the "maj" of Amaj9) can outnumber the capitals, and
+    # the most common height of all the ink is then a figure's. A name
+    # starts with its capital, so the height most words start with is
+    # the capital's; the height of all the ink is the fallback for a page
+    # of a few words.
+    if len(firsts) >= 6:
+        hs = firsts
     hs.sort()
-    best = max(hs, key=lambda h: (sum(abs(o - h) <= 0.08 * h for o in hs), h))
+
+    def support(h):
+        return sum(abs(o - h) <= 0.08 * h for o in hs)
+    best = max(hs, key=lambda h: (support(h), h))
     return float(statistics.median([o for o in hs if abs(o - best) <= 0.08 * best]))
 
 
@@ -384,10 +548,13 @@ def _read_run(names: Names, parts: list[dict], cap: float, alone: bool = False,
                 # overlapping, not merely near (the 1s of 11)
                 for g in _glyphs(chunk, touch=0, low=cap if mend else None, cap=cap):
                     gap = int(round(0.15 * cap)) if mend and len(g) > 1 else 0
-                    text += ocr(names.image(g, close=True, bridge=gap), True, white)
+                    img = names.image(g, close=True, bridge=gap)
+                    text += _no_false_dash(ocr(img, True, white), [g], img, True, white)
             else:
                 broken = any(len(g) > 1 for g in _glyphs(chunk))
-                text += ocr(names.image(chunk, close=broken), len(chunk) == 1, white)
+                img = names.image(chunk, close=broken)
+                text += _no_false_dash(ocr(img, len(chunk) == 1, white), _glyphs(chunk), img,
+                                       len(chunk) == 1, white)
             chunk = []
 
     for p in parts:
@@ -395,7 +562,8 @@ def _read_run(names: Names, parts: list[dict], cap: float, alone: bool = False,
             flush()
             text += p["stacked"]
             continue
-        acc = names.accidental(p, cap)
+        acc = p.get("sign") or names.accidental(p, cap) \
+            or ("ø" if text and names.slashed_o(p, cap) else None)
         if acc:
             flush()
             degree = suffix or len(text) > 1
@@ -406,13 +574,40 @@ def _read_run(names: Names, parts: list[dict], cap: float, alone: bool = False,
                 degree = False
             chunk.append(p)
     flush()
+    # a lower-case m read as a capital: an M stands as tall as the
+    # capitals, and is wide; an m of lower-case height is an m (the
+    # quality "m7", not the major "M7")
+    if "M" in text[1:] and not any(_width(g) >= 0.9 * _height(g) and _height(g) >= 0.75 * cap
+                                   for g in _glyphs(parts)):
+        text = text[:1] + text[1:].replace("M", "m")
     return text
+
+
+def _no_false_dash(text: str, glyphs: list[list[dict]], img: Image.Image, single: bool,
+                   white: str) -> str:
+    """A minus sign is a short level stroke, wider than it is tall, and a
+    full stop a speck. When tesseract reads one where no piece of the ink
+    is that shape (it reads the small raised 7 of a jazz font as "-" or
+    "."), it is read again with those signs ruled out."""
+    if not set(text) & set("-.") or not set(white) & set("-."):
+        return text
+    if "-" in text and any(_width(g) > 1.5 * _height(g) for g in glyphs):
+        return text
+    if "." in text and any(_width(g) < 0.5 * max(_height(o) for o in glyphs) and _height(g) < _width(g) * 1.5
+                           and _height(g) < 0.5 * max(_height(o) for o in glyphs) for g in glyphs):
+        return text
+    again = ocr(img, single, white.replace("-", "").replace(".", ""))
+    return again if again else text
+
+
+def _width(g: list[dict]) -> int:
+    return max(q["x"] + q["w"] for q in g) - min(q["x"] for q in g)
 
 
 def _read_token(names: Names, tok: list[dict], cap: float, base: float) -> str:
     """One name. Small raised print (the b5 of a jazz font) is read apart
     from the letters on the line: tesseract reads one size at a time."""
-    tok = _stacked(names, tok, cap)
+    tok = _stacked(names, names.split_signs(tok, cap), cap)
     glyphs = _glyphs(tok)
     runs: list[tuple[bool, list[dict]]] = []
     for g in glyphs:
@@ -421,13 +616,28 @@ def _read_token(names: Names, tok: list[dict], cap: float, base: float) -> str:
         h, w = foot - top, max(q["x"] + q["w"] for q in g) - min(q["x"] for q in g)
         speck = h < 0.3 * cap and w < 0.3 * cap     # the dot of an i or a j
         raised = h < 0.8 * cap and foot < base - 0.3 * cap and not speck
+        # small print hung from the capitals' top line (a jazz font's
+        # "maj9", "m7"): up level with the capitals' tops and clear of
+        # the line, even where a figure or a j comes most of the way down
+        # (the height without the dot of a j)
+        body = [q for q in g if not (q["h"] < 0.3 * cap and q["w"] < 0.3 * cap)] or g
+        body_h = foot - min(q["y"] for q in body)
+        # (a sharp or a flat after the root hangs there too, and is the
+        # root's own, not raised print)
+        hung = body_h < 0.9 * cap and top <= base - 0.85 * cap and foot < base - 0.1 * cap \
+            and not (len(g) == 1 and names.accidental(g[0], cap))
+        # a bracket round raised print ("D7(b13)"): taller than the small
+        # print, its foot clear of the line and its top over the capitals'
+        bracket = w < 0.5 * h and foot < base - 0.2 * cap and top < base - 1.1 * cap
+        raised = (raised or hung or bracket) and not speck
         if speck and runs:
             runs[-1][1].extend(g)
         elif runs and runs[-1][0] == raised:
             runs[-1][1].extend(g)
         else:
             runs.append((raised, list(g)))
-    texts = [_read_run(names, parts, cap, suffix=k > 0) for k, (_up, parts) in enumerate(runs)]
+    texts = _mend_ends(names, runs, [_read_run(names, parts, cap, suffix=k > 0)
+                                     for k, (_up, parts) in enumerate(runs)])
     text = "".join(texts)
     if text[:1] in ("E", "F") and glyphs:
         text = _e_or_f(names, glyphs[0]) + text[1:]
@@ -439,8 +649,9 @@ def _read_token(names: Names, tok: list[dict], cap: float, base: float) -> str:
     if parse_chord(tidy(text)) is not None and any(
             not up and re.search(r"\d", t) and not any(_height(g) >= 0.8 * cap for g in _glyphs(parts)[1:])
             for (up, parts), t in zip(runs, texts)):
-        mended = "".join(_read_run(names, parts, cap, alone=True, mend=True, suffix=k > 0)
-                         for k, (_up, parts) in enumerate(runs))
+        mended = "".join(_mend_ends(names, runs, [
+            _read_run(names, parts, cap, alone=True, mend=True, suffix=k > 0)
+            for k, (_up, parts) in enumerate(runs)]))
         if mended[:1] in ("E", "F") and glyphs:
             mended = _e_or_f(names, glyphs[0]) + mended[1:]
         if parse_chord(tidy(mended)) is not None and len(tidy(mended)) < len(tidy(text)):
@@ -451,13 +662,42 @@ def _read_token(names: Names, tok: list[dict], cap: float, base: float) -> str:
     letters = sum(len(_glyphs(parts, low=None if up else cap)) for up, parts in runs)
     short = len(re.sub(r"[^A-Za-z0-9#+/()]", "", text)) < letters
     if parse_chord(tidy(text)) is None or short:
-        again = "".join(_read_run(names, parts, cap, alone=True, suffix=k > 0)
-                        for k, (_up, parts) in enumerate(runs))
+        again = "".join(_mend_ends(names, runs, [
+            _read_run(names, parts, cap, alone=True, suffix=k > 0)
+            for k, (_up, parts) in enumerate(runs)]))
         if again[:1] in ("E", "F") and glyphs:
             again = _e_or_f(names, glyphs[0]) + again[1:]
         if parse_chord(tidy(again)) is not None and (parse_chord(tidy(text)) is None or len(again) > len(text)):
             return again
     return text
+
+
+def _mend_ends(names: Names, runs: list[tuple[bool, list[dict]]], texts: list[str]) -> list[str]:
+    """The two ends of a name, read again alone when the reading spells
+    no chord: a name starts with its root, a capital A to G (the B or D
+    of a handwritten face reads as "8", "3", "g" or "0"), and a name
+    whose last letter stands alone after a quality ends in a figure
+    (the 9 of a raised "maj9" reads as "s" or "d"). Each is taken only
+    when tesseract is sure of it and the name then spells a chord."""
+    if not texts or parse_chord(tidy("".join(texts))) is not None:
+        return texts
+    texts = list(texts)
+    root_glyphs = _glyphs(runs[0][1])
+    # (only in a name with more than its root on the line or a raised
+    # part: a figure or two alone, all one size, is a bar number)
+    if texts[0][:1] not in tuple("ABCDEFGN") and not runs[0][0] and root_glyphs \
+            and (len(runs) > 1 or re.search(r"[A-Za-z]", texts[0][1:])):
+        root, sure = ocr_sure(names.image(root_glyphs[0], close=True), "ABCDEFG")
+        rest = texts[0][1:] if len(root_glyphs) > 1 else ""
+        if root and sure >= ROOT_SURE:
+            texts[0] = root + rest
+    if parse_chord(tidy("".join(texts))) is None and texts[-1][-1:].isalpha() and len("".join(texts)) > 2:
+        last = _glyphs(runs[-1][1])[-1]
+        figure, sure = ocr_sure(names.image(last, close=True), DIGITS)
+        mended = texts[:-1] + [texts[-1][:-1] + figure]
+        if figure and sure >= ROOT_SURE and parse_chord(tidy("".join(mended))) is not None:
+            texts = mended
+    return texts
 
 
 def _e_or_f(names: Names, g: list[dict]) -> str:
@@ -590,6 +830,9 @@ def read_names(names: Names, used: set[int], cap: float, base: float, verbose: b
         chord = dict(chord)
         chord["x"] = names.ox + tok_parts[0]["x"]
         chord["x1"] = names.ox + max(q["x"] + q["w"] for q in tok_parts)
+        # rows of the name's ink, counted as the strip counts them
+        chord["y"] = names.oy + min(q["y"] for q in tok_parts)
+        chord["y1"] = names.oy + max(q["y"] + q["h"] for q in tok_parts)
         chords.append(chord)
 
     for tok in tokens:
@@ -732,6 +975,15 @@ def page_names(ink: np.ndarray, systems: list[System], verbose: bool = False,
                     if verbose:
                         print(f"    names stand on the line {names.box.shape[0] - line:.0f} px up instead")
                     chords, base = other, line
+        if cap and base is not None and usual is not None \
+                and abs(names.box.shape[0] - base - usual) > 0.5 * cap \
+                and sum("unread" not in c for c in chords) <= sum("unread" in c for c in chords):
+            # a line of its own, off the line the page's names stand on,
+            # holding as much other text as names: a line of words (a
+            # date beside the title, "Sep. 2018"), whatever reads as a name
+            if verbose:
+                print("    a line of words off the names' line: no names on it")
+            chords = [c for c in chords if "unread" in c]
         if cap and base is not None:
             # names over an ending bracket stand a little higher than those
             # beside it, on a line of their own less than a capital and a
