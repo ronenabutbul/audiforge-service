@@ -1143,6 +1143,62 @@ def _is_lost_bar(measure) -> bool:
             and all(n.find("rest") is not None for n in notes))
 
 
+def _is_short(measure, staff: str, bar: Fraction) -> bool:
+    """The staff's notes and rests, every voice together, do not reach the
+    length of the bar: part of what is printed there was not read."""
+    notes = [n for n in _staff_notes(measure, staff) if not _is_slash(n)]
+    total = sum(_duration(n) for n in notes
+                if n.find("chord") is None and n.find("grace") is None)
+    return bool(notes) and total < bar
+
+
+def _replace_staff(base, sec, staff: str, scale: Fraction) -> int:
+    """Put homr's reading of `staff` where the base bar's own notes for it
+    stand. Done only when those notes are one unbroken block that starts on
+    the bar's first beat; the time the rest of the bar is counted from is
+    kept by a backup or forward after the block."""
+    import copy
+    own = _staff_notes(base, staff)
+    children = list(base)
+    first, last = children.index(own[0]), children.index(own[-1])
+    block = children[first:last + 1]
+    if any(el.tag in ("backup", "forward") or (el.tag == "note" and el not in own)
+           for el in block):
+        return 0
+    start = {id(el): at for el, at in _timeline(base)}.get(id(own[0]))
+    if start != 0:
+        return 0
+    old_end = sum(_duration(n) for n in own
+                  if n.find("chord") is None and n.find("grace") is None)
+    copies, new_end = [], Fraction(0)
+    for n in _staff_notes(sec, staff):
+        c = copy.deepcopy(n)
+        value = _duration(n) * scale
+        if value.denominator != 1:
+            return 0
+        if c.find("duration") is not None:
+            c.find("duration").text = str(int(value))
+        if n.find("chord") is None and n.find("grace") is None:
+            new_end += value
+        copies.append(c)
+    voice = own[0].findtext("voice")
+    for c in copies:
+        if voice and c.find("voice") is not None:
+            c.find("voice").text = voice
+    for n in own:
+        base.remove(n)
+    at = first
+    for c in copies:
+        base.insert(at, c)
+        at += 1
+    follows = any(el.tag in ("note", "backup", "forward") for el in list(base)[at:])
+    if new_end != old_end and follows:
+        step = ET.Element("backup" if new_end > old_end else "forward")
+        ET.SubElement(step, "duration").text = str(int(abs(new_end - old_end)))
+        base.insert(at + sum(1 for el in block if el not in own), step)
+    return len(copies)
+
+
 def _is_slash(note) -> bool:
     return (note.findtext("notehead") or "").strip() == "slash"
 
@@ -1177,10 +1233,59 @@ def _clear_lost_bar(measure) -> None:
             measure.remove(el)
 
 
+def _pair_bars(base, sec) -> dict[int, int]:
+    """Pair the bars of two readings of a two-staff part, staff by staff.
+
+    A bar where one engine lost a hand still agrees with the other engine
+    on the hand it did read, and that is exactly the bar a fill is for; an
+    alignment on whole-bar agreement drops it and, in a passage with many
+    such bars, loses its place. So the longest in-order pairing is taken
+    where a pair scores one for each staff whose pitches agree; of equal
+    pairings the one that pairs earliest is kept, which holds a repeated
+    figure to its first bar. Bars left unpaired between two pairs the same
+    distance apart are paired at that distance too: nothing was gained or
+    lost between them, and that is how silent bars find their partners."""
+    def signature(m):
+        return [tuple(_staff_pitches(m, s)) for s in ("1", "2")]
+
+    a, b = [signature(m) for m in base], [signature(m) for m in sec]
+
+    def score(x, y) -> int:
+        return sum(1 for p, q in zip(x, y) if p and p == q)
+
+    n, m = len(a), len(b)
+    best = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        row, below = best[i], best[i + 1]
+        for j in range(m - 1, -1, -1):
+            gain = score(a[i], b[j])
+            row[j] = max(below[j], row[j + 1], below[j + 1] + gain if gain else 0)
+    pairs: dict[int, int] = {}
+    i = j = 0
+    while i < n and j < m:
+        gain = score(a[i], b[j])
+        if gain and best[i][j] == best[i + 1][j + 1] + gain:
+            pairs[i] = j
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j + 1]:
+            # neither bar is needed: step over both, so the readings stay
+            # the same distance apart across a bar they disagree on
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    known = sorted(pairs)
+    for lo, hi in zip(known, known[1:]):
+        if pairs[hi] - hi == pairs[lo] - lo:
+            for k in range(lo + 1, hi):
+                pairs[k] = k + pairs[lo] - lo
+    return pairs
+
+
 def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> int:
     if homr_path is None or not Path(homr_path).exists():
         return 0
-    from app.postprocess import _best_alignment
     tree = ET.parse(result_path)
     base_part = tree.getroot().find("part")
     sec_part = ET.parse(homr_path).getroot().find("part")
@@ -1190,21 +1295,7 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
     if "2" not in staves:
         return 0
     base, sec = base_part.findall("measure"), sec_part.findall("measure")
-    matcher = _best_alignment(base, sec)
-    pairs: dict[int, int] = {}
-    for op, i1, i2, j1, j2 in matcher.get_opcodes():
-        if op == "equal" or (op == "replace" and i2 - i1 == j2 - j1):
-            pairs.update(zip(range(i1, i2), range(j1, j2)))
-        elif op == "replace":
-            # One reading holds more bars than the other here (repeat-bar
-            # signs one engine wrote out, bars one lost). The bars are
-            # offered in step from the block's start, and what is left
-            # from its end; a pair counts only once its pitches agree.
-            n = min(i2 - i1, j2 - j1)
-            pairs.update(zip(range(i1, i1 + n), range(j1, j1 + n)))
-            if i2 - i1 > n:
-                rest = min(i2 - i1 - n, n)
-                pairs.update(zip(range(i2 - rest, i2), range(j2 - rest, j2)))
+    pairs = _pair_bars(base, sec)
     base_meter, sec_meter = _meters(base_part), _meters(sec_part)
     clefs = _clefs_by_measure(base_part)
     filled: dict[tuple[int, str], int] = {}
@@ -1249,7 +1340,21 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
         if lost != _is_lost_bar(base[i]):
             continue
         read = [] if lost else read_staves(base[i])
-        if read:
+        b_div = base_meter[id(base[i])]
+        s_div = sec_meter[id(sec[j])]
+        scale = Fraction(b_div[0], s_div[0])
+        # homr keeps one metre for a whole page, so its bar is measured
+        # against the base bar's length, not against homr's own metre
+        length = _bar_length(b_div) / scale
+        # a staff whose own notes stop short of the bar was read in part;
+        # homr's full reading replaces it wherever the pairing holds still
+        short = [] if lost else [s for s in read
+                                 if _is_short(base[i], s, _bar_length(b_div))]
+        if short and not between_trusted(i):
+            short = []
+        if short:
+            pass
+        elif read:
             if not trust[i]:
                 continue
         elif lost or not slashed(base[i]):
@@ -1260,14 +1365,10 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
             # a slash bar: its other staff can be filled anywhere in a run
             # of slash bars, as far as the pairing holds still around it
             continue
-        b_div = base_meter[id(base[i])]
-        s_div = sec_meter[id(sec[j])]
-        if _bar_length(b_div) / b_div[0] != _bar_length(s_div) / s_div[0]:
-            continue
-        scale = Fraction(b_div[0], s_div[0])
         usable = []
         for staff in ("1", "2"):
-            if staff in read or (not lost and staff in slashed(base[i])):
+            if (staff in read and staff not in short) or (
+                    not lost and staff in slashed(base[i])):
                 continue
             notes = _staff_notes(sec[j], staff)
             if not notes or any(n.find("pitch") is None for n in notes):
@@ -1275,7 +1376,7 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
             clef = clefs[id(base[i])].get(staff)
             if clef is None or not all(_on_or_near(n, clef) for n in notes):
                 continue
-            if not _fills_bar(notes, _bar_length(s_div)):
+            if not _fills_bar(notes, length):
                 continue
             if any((_duration(n) * scale).denominator != 1 for n in notes):
                 continue
@@ -1289,7 +1390,10 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
         if usable and not lost and _is_placeholder(base[i]):
             _clear_placeholder(base[i], usable)
         for staff in usable:
-            count = _copy_staff(base[i], sec[j], staff, scale)
+            if staff in short:
+                count = _replace_staff(base[i], sec[j], staff, scale)
+            else:
+                count = _copy_staff(base[i], sec[j], staff, scale)
             if count:
                 filled[(i, staff)] = j
                 written += count
