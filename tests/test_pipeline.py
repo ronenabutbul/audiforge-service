@@ -1668,6 +1668,50 @@ def test_slash_bars_take_homrs_other_staff_between_bars_that_agree():
         assert got[1:4] == (want if filled else [["B4/1"] * 4] * 3)
 
 
+def test_bars_missing_a_hand_pair_with_homr_past_a_bar_homr_added():
+    """Bars where Audiveris lost the bass agree with homr on the upper staff
+    only. They are still paired with homr's bars, also when homr holds a bar
+    more further up, and take its bass."""
+    from app import cross_staff
+    head = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+            "</time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    up = lambda step: _pitched(step, 4, 1)
+    two = lambda u, l: up(u) + backup(16) + _pitched(l, 2, 2)
+    aud = write("pair-aud.musicxml",
+                score([head + two("E", "C"), two("D", "D"), up("F"), up("G"), two("B", "G")]))
+    homr = write("pair-homr.musicxml",
+                 score([head + two("E", "C"), two("C", "A"), two("D", "D"), two("F", "E"),
+                        two("G", "F"), two("B", "G")]))
+    assert cross_staff.fill_empty_staves_from_homr(aud, homr) == 2
+    got = _pitches(aud)
+    assert got[2:4] == [["F4/1", "E2/2"], ["G4/1", "F2/2"]]
+
+
+def test_staff_read_in_part_takes_homrs_full_reading():
+    """A bass staff where Audiveris read one half note of a 4/4 bar: the
+    staff stops short of the bar, so homr's two half notes replace it when
+    the bars either side agree. A staff that fills its bar is left alone."""
+    from app import cross_staff
+    head = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+            "</time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    two = lambda u, l: _pitched(u, 4, 1) + backup(16) + _pitched(l, 2, 2)
+    halves = _pitched("F", 4, 1) + backup(16) + _pitched("C", 2, 2, 8) + _pitched("D", 2, 2, 8)
+    short = _pitched("F", 4, 1) + backup(16) + _pitched("C", 2, 2, 8)
+    whole = two("F", "A")
+    for name, ours, want in (("short", short, ["F4/1", "C2/2", "D2/2"]),
+                             ("whole", whole, ["F4/1", "A2/2"])):
+        aud = write(f"part-read-{name}.musicxml",
+                    score([head + two("E", "C"), ours, two("G", "E")]))
+        homr = write(f"part-read-homr-{name}.musicxml",
+                     score([head + two("E", "C"), halves, two("G", "E")]))
+        cross_staff.fill_empty_staves_from_homr(aud, homr)
+        assert _pitches(aud)[1] == want
+
+
 def test_lost_bar_takes_homrs_reading_when_both_neighbours_agree():
     """A bar the export lost (a "?" bar of silence put back) takes homr's
     reading of it, both staves, when the bars around it agree between the
