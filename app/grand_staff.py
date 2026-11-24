@@ -852,6 +852,59 @@ def repair_times(omr_path: Path, result_path: Path) -> int:
     return written
 
 
+def name_repeat_staff(result_path: Path) -> int:
+    """Say which staff of a grand staff a run of one-bar repeat signs is on.
+
+    Audiveris opens and closes the run with a <measure-repeat> that names
+    no staff, and writes the repeated bar out in full under it. A renderer
+    then draws the notes and no sign. The sign is on the staff that holds
+    notes in every bar of the run while the other staff holds none; when
+    exactly one staff does, the start and the stop are given its number
+    (and the start its count of one bar), so the sign is drawn where the
+    page prints it. Parts with one staff are left as they are. Returns the
+    runs named."""
+    tree = ET.parse(result_path)
+    named = 0
+    for part in tree.getroot().findall("part"):
+        if not any((a.findtext("staves") or "").strip() == "2" for a in part.iter("attributes")):
+            continue
+        measures = part.findall("measure")
+
+        def style(m, kind):
+            for st in m.iter("measure-style"):
+                r = st.find("measure-repeat")
+                if r is not None and r.get("type") == kind and st.get("number") is None:
+                    return st
+            return None
+
+        def sounding(m) -> set[str]:
+            return {(n.findtext("staff") or "1").strip() for n in m.findall("note")
+                    if n.find("rest") is None}
+
+        for i, m in enumerate(measures):
+            start = style(m, "start")
+            if start is None:
+                continue
+            j = next((k for k in range(i + 1, len(measures))
+                      if style(measures[k], "stop") is not None), None)
+            if j is None:
+                continue
+            staves = [sounding(x) for x in measures[i:j]]
+            on = set.intersection(*staves)
+            if len(on) != 1 or set.union(*staves) != on:
+                continue
+            number = on.pop()
+            start.set("number", number)
+            style(measures[j], "stop").set("number", number)
+            repeat = start.find("measure-repeat")
+            if not (repeat.text or "").strip():
+                repeat.text = "1"
+            named += 1
+    if named:
+        tree.write(result_path, encoding="UTF-8", xml_declaration=True)
+    return named
+
+
 def drop_doubled_bar_rests(result_path: Path) -> int:
     """Take out a whole-bar rest that repeats the one just before it.
 
