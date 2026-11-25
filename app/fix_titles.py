@@ -1014,9 +1014,14 @@ def apply_page_text(result_path: Path, lines: list[PageLine],
             new_creators.append(creator)
             existing.add((line.kind, _key(line.name)))
         elif line.kind == "rights":
-            rights = ET.Element("rights")
-            rights.text = line.text
-            new_rights.append(rights)
+            # one field, a line per printed line: of several `rights`
+            # MuseScore prints only the last
+            if new_rights:
+                new_rights[0].text += "\n" + line.text
+            else:
+                rights = ET.Element("rights")
+                rights.text = line.text
+                new_rights.append(rights)
     # MusicXML order: creator*, rights*, encoding, ...
     children = list(identification)
     at = len([c for c in children if c.tag == "creator"])
@@ -1045,6 +1050,13 @@ def apply_page_text(result_path: Path, lines: list[PageLine],
             blocks.append([line])
     blocks.sort(key=lambda b: min(lines.index(l) for l in b))
     for block in blocks:
+        if len(block) > 1 and all(line.kind == "rights" for line in block):
+            # the copyright lines as one text: MuseScore takes a rights
+            # credit for its footer, and drew a second line of it again
+            x0, y0 = min(l.box[0] for l in block), block[0].box[1]
+            x1, y1 = max(l.box[2] for l in block), block[0].box[3]
+            block = [PageLine("\n".join(l.text for l in block), (x0, y0, x1, y1),
+                              "rights", block[0].justify)]
         credit = ET.Element("credit", page="1")
         for line in block:
             ET.SubElement(credit, "credit-type").text = line.kind
@@ -1053,7 +1065,11 @@ def apply_page_text(result_path: Path, lines: list[PageLine],
             x = {"left": x0, "center": (x0 + x1) / 2, "right": x1}[line.justify] * sx
             y = height - y0 * sy
             points = (y1 - y0) * sy * mm_per_tenth / 0.3528 / 0.72
-            size = "22" if line.kind == "title" else f"{max(6, min(18, round(points)))}"
+            # no wider than it is printed: a boxed label's height is its
+            # frame's, and at that size it ran into the title beside it
+            wide = (x1 - x0) * sx * mm_per_tenth / 0.3528 / (0.42 * max(max(map(len, line.text.split("\n"))), 1))
+            size = ("22" if line.kind == "title"
+                    else f"{max(6, min(18, round(points), round(wide)))}")
             words = ET.SubElement(
                 credit, "credit-words",
                 {"default-x": f"{x:.0f}", "default-y": f"{y:.0f}",

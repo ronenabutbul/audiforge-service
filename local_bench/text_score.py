@@ -98,7 +98,8 @@ def file_values(root) -> dict[str, list[str]]:
         "composer": creators("composer") + _credits(root, "composer"),
         "arranger": creators("arranger") + _credits(root, "arranger"),
         "date": _credits(root, "date"),
-        "rights": ([r.text or "" for r in ident.findall("rights")] if ident is not None else [])
+        "rights": ([line for r in ident.findall("rights") for line in (r.text or "").split("\n")]
+                   if ident is not None else [])
                   + _credits(root, "rights"),
         "part_name": [p.text or "" for p in root.iter("part-name")]
                      + [p.text or "" for p in root.iter("part-abbreviation")]

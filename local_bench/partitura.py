@@ -2422,8 +2422,14 @@ def _score_layout(score: ET.Element, systems: list[System], pages: dict) -> None
     gaps = [b.top(b.left) - a.bottom(a.left) for fs in five for a, b in zip(fs, fs[1:])]
     lefts = [min(st.left for st in s.staves) for s in sheets]
     rights = [max(st.right for st in s.staves) for s in sheets]
-    tops = [s.staves[0].top(s.staves[0].left) for s in sheets]
-    bottoms = [s.staves[-1].bottom(s.staves[-1].left) for s in sheets]
+    # the margins are the page's: over its first system and under its last
+    # (taken over every system, the "top margin" was the middle of the
+    # page and each page held one system)
+    names = sorted({s.name for s in sheets})
+    tops = [min(s.staves[0].top(s.staves[0].left) for s in sheets if s.name == n)
+            for n in names]
+    bottoms = [max(s.staves[-1].bottom(s.staves[-1].left) for s in sheets if s.name == n)
+               for n in names]
     d = ET.Element("defaults")
     sc = ET.SubElement(d, "scaling")
     ET.SubElement(sc, "millimeters").text = f"{4 * il * mm_per_px * shrink:.4f}"
