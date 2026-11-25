@@ -196,10 +196,12 @@ def _read_line(page, box, agreement: float = TITLE_AGREEMENT,
     # a redrawn line has white all round; tesseract reads it best with a
     # wide margin
     pad = max(4, (y1 - y0) // (1 if plain else 4))
-    crop = page.crop((max(0, x0 - pad), max(0, y0 - pad),
+    left = max(0, x0 - pad)
+    crop = page.crop((left, max(0, y0 - pad),
                       min(page.width, x1 + pad), min(page.height, y1 + pad)))
     if rules:
         crop = _without_rules(crop, y1 - y0)
+        crop = _own_ink(crop, y0 - max(0, y0 - pad), y1 - y0)
     if plain:
         langs, heights, thicken = ("eng",), PLAIN_HEIGHTS, (1,)
     else:
@@ -222,7 +224,11 @@ def _read_line(page, box, agreement: float = TITLE_AGREEMENT,
                 latin = any(c.isascii() for c in letters)
                 if not words or (is_hebrew and latin) or (hebrew and latin):
                     continue
-                if glyphs and not _holes_agree(words, glyphs):
+                # each word's box, in the line's own pixels (as `glyphs`);
+                # a redrawn line (`plain`) has pixels of its own
+                boxes = [((b[0] / scale + left - x0), (b[2] / scale + left - x0))
+                         for _, b in found]
+                if glyphs and not _holes_agree(words, glyphs, boxes if rules else None):
                     continue
                 reads.append(words)
     if not reads:
@@ -285,36 +291,82 @@ PLAIN_HEIGHTS = (20, 24, 28, 36, 48, 56, 64, 80, 96, 128)
 # vary and are not checked.
 _HOLES = {**{c: 0 for c in "CEFGHIJKLMNSTUVWXYZcfhijklmnrstuvwxyz12357"},
           **{c: 1 for c in "ADOPQRbdopq069"}, "B": 2, "8": 2}
-def _holes_agree(words: list[str], glyphs: list[dict]) -> bool:
+# Lower-case letters that stand no taller than the x-height, and ones
+# that rise to the capitals: an "i" read off an "l" ("Stockhoim") meets a
+# glyph of the wrong height.
+_X_HEIGHT = set("acemnorsuvwxz") | {"i"}
+_ASCENDING = set("bdhkl")
+
+
+def _holes_agree(words: list[str], glyphs: list[dict],
+                 boxes: list[tuple[float, float]] | None = None) -> bool:
     """False when a read contradicts the ink: a word's letters and digits
     lined up with the glyphs of the same printed word, one to one, and a
     letter whose hole count is fixed meets a glyph with more holes (a
     "3" read off an "8", an "E" off an "R"; fewer is no contradiction, as
     bold print and scans fill small counters in), or
     a capital Q meets a glyph that does not reach below the baseline.
+    With `boxes` (each word's x span in the line's pixels) a word is
+    lined up with the glyphs inside its own box, a slash counted as the
+    glyph it prints, and a lower-case letter must also stand as tall as
+    its kind: an x-height letter on a full-height glyph, or an ascender on
+    a short one, is a misread. Without them the words are lined up with
+    the printed words in order.
     Words that do not line up (touching letters, a descender, a word
     split otherwise) are not judged, nor is a line in an outlined or
     textured font (a glyph with more than two holes)."""
     if any(g["holes"] > 2 for g in glyphs):
         return True  # an outlined or textured font: its holes say nothing
-    ink = _ink_words(glyphs)
-    read = [w for w in words if any(c.isalnum() for c in w)]
-    if len(ink) != len(read):
-        return True
-    for word, glyph_word in zip(read, ink):
-        chars = [c for c in word if c.isalnum()]
-        shapes = [g for g in glyph_word if g["kind"] != "mark"]
+    if boxes is not None:
+        pairs = []
+        for word, (left, right) in zip(words, boxes):
+            if not any(c.isalnum() for c in word):
+                continue
+            pairs.append(([c for c in word if c.isalnum() or c == "/"],
+                          [g for g in glyphs if g["kind"] != "mark"
+                           and left <= g["x"] + g["w"] / 2 <= right]))
+    else:
+        ink = _ink_words(glyphs)
+        read = [w for w in words if any(c.isalnum() for c in w)]
+        if len(ink) != len(read):
+            return True
+        pairs = [([c for c in word if c.isalnum()],
+                  [g for g in glyph_word if g["kind"] != "mark"])
+                 for word, glyph_word in zip(read, ink)]
+    for chars, shapes in pairs:
         if len(chars) != len(shapes):
             continue
         for c, g in zip(chars, shapes):
             if c == "Q" and g["drop"] <= 0:
                 return False  # a Q's tail crosses the baseline; this ink sits on it
+            if boxes is not None and ((c in _X_HEIGHT and g["kind"] == "cap")
+                                      or (c in _ASCENDING and g["kind"] == "small")):
+                return False
             want = _HOLES.get(c)
             if want is None or g["holes"] == want:
                 continue
             if g["holes"] > want:
                 return False
     return True
+
+
+def _own_ink(crop, top: int, height: int):
+    """The crop of one line with the ink of the lines above and below
+    whited out: a piece of ink less than half of it inside the line's own
+    rows (`top`, `height` in the crop) belongs to a neighbour. Copyright
+    lines stand a few pixels apart, and a neighbour's descenders read as
+    letters ("ו" off a "p")."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    gray = np.asarray(crop).copy()
+    n, labels, stats, _ = cv2.connectedComponentsWithStats((gray < 128).astype(np.uint8), 8)
+    for i in range(1, n):
+        y, h = stats[i][1], stats[i][3]
+        if min(y + h, top + height) - max(y, top) < 0.5 * h:
+            gray[labels == i] = 255
+    return Image.fromarray(gray)
 
 
 def _without_rules(crop, line_height: int):

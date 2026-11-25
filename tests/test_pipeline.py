@@ -2445,6 +2445,239 @@ def test_marks_are_not_placed_by_number_when_the_export_outruns_the_page():
         ".//rehearsal").text == "A"
 
 
+def _partitura():
+    sys.path.insert(0, str(REPO / "local_bench"))
+    import partitura
+
+    return partitura
+
+
+def _five_lines(top: float, left: float = 100, right: float = 1900, il: float = 20):
+    """A partitura Staff of five flat lines from `top`."""
+    p = _partitura()
+    lines = []
+    for k in range(5):
+        y = top + k * il
+        line = ET.Element("line")
+        for x in (left, right):
+            ET.SubElement(line, "point", x=str(x), y=str(y))
+        lines.append(line)
+    return p.Staff(5, left, right, lines=lines, il=il)
+
+
+def test_text_score_ends_page_one_for_every_part_at_the_first_parts_break():
+    """A score writes <print new-page> in its first part only: page 1 of
+    every other part ends there too (it counted all 172 bars of Abba's
+    drum part as page 1, 26 dynamics where the page prints 3)."""
+    sys.path.insert(0, str(REPO / "local_bench"))
+    import text_score
+
+    def part(pid, n, breaks):
+        out = f'<part id="{pid}">'
+        for i in range(n):
+            out += f'<measure number="{i + 1}">'
+            if i in breaks:
+                out += '<print new-page="yes"/>'
+            out += '<direction><direction-type><dynamics><f/></dynamics></direction-type></direction>'
+            out += "</measure>"
+        return out + "</part>"
+
+    root = ET.fromstring(f'<score-partwise>{part("P1", 6, {2})}{part("P2", 6, set())}</score-partwise>')
+    assert len(list(text_score._page1_measures(root))) == 4
+    assert sum(len(list(m.iter("dynamics"))) for m in text_score._page1_measures(root)) == 4
+
+
+def test_a_neighbour_lines_descenders_are_not_read_into_a_copyright_line():
+    """Copyright lines stand a few pixels apart: the crop of one takes in
+    the descenders of the line above and the capitals of the one below.
+    Ink less than half inside the line's own rows is whited out."""
+    import numpy as np
+    from PIL import Image
+
+    from app import fix_titles
+
+    img = np.full((60, 200), 255, np.uint8)
+    img[0:14, 20:26] = 0     # a descender of the line above, mostly above the line
+    img[20:40, 40:52] = 0    # a letter of this line
+    img[22:38, 60:70] = 0    # another
+    img[36:60, 90:96] = 0    # a capital of the line below, mostly below
+    out = np.asarray(fix_titles._own_ink(Image.fromarray(img), 20, 20))
+    assert (out[0:14, 20:26] == 255).all()
+    assert (out[36:60, 90:96] == 255).all()
+    assert (out[20:40, 40:52] == 0).all() and (out[22:38, 60:70] == 0).all()
+
+
+def test_read_words_are_held_against_the_glyphs_in_their_own_box():
+    """With each word's box, a word lines up with the glyphs inside it,
+    and a lower-case letter must stand as tall as its kind: "Stockhoim"
+    (an "i" read off an "l") meets a full-height glyph and is refuted;
+    "Stockholm" is not."""
+    from app import fix_titles
+
+    def g(x, kind, holes=0):
+        return {"x": x, "w": 10, "kind": kind, "holes": holes, "drop": 0}
+
+    # S t o c k h o l m: capital, then t/k/h/l rise to the capitals
+    kinds = ["cap", "cap", "small", "small", "cap", "cap", "small", "cap", "small"]
+    holes = [0, 0, 1, 0, 0, 0, 1, 0, 0]
+    glyphs = [g(10 + 12 * i, k, h) for i, (k, h) in enumerate(zip(kinds, holes))]
+    box = [(0, 10 + 12 * 9)]
+    assert fix_titles._holes_agree(["Stockholm"], glyphs, box)
+    assert not fix_titles._holes_agree(["Stockhoim"], glyphs, box)
+    # an x-height letter read on a full-height glyph elsewhere: "Swedcn" is fine
+    # by holes but "o" on the "l" fails the same way
+    assert not fix_titles._holes_agree(["Stockhoom"], glyphs, box)
+
+
+def test_dynamics_found_in_the_ink_are_the_books_own_glyphs():
+    """Each dynamic Audiveris read well is searched for over every sheet:
+    the copies it missed are found, a lone misread of the same kind is
+    not kept when the ink does not confirm it, the f inside an mf is not
+    a second dynamic, and a letter in the left margin is not one."""
+    import numpy as np
+
+    p = _partitura()
+    ink = np.zeros((800, 2000), bool)
+    f_glyph = np.zeros((30, 20), bool)
+    f_glyph[2:28, 9:12] = True
+    f_glyph[2:5, 9:18] = True
+    f_glyph[12:15, 5:15] = True
+    m_glyph = np.zeros((20, 26), bool)
+    m_glyph[4:20, 2:5] = m_glyph[4:20, 11:14] = m_glyph[4:20, 20:23] = True
+    m_glyph[4:7, 2:23] = True
+
+    def put(glyph, x, y):
+        ink[y:y + glyph.shape[0], x:x + glyph.shape[1]] = glyph
+
+    for x, y in ((300, 150), (700, 400), (1200, 150)):   # three f
+        put(f_glyph, x, y)
+    put(m_glyph, 900, 410)                                  # an mf
+    put(f_glyph, 928, 400)
+    put(f_glyph, 40, 400)                                   # in the margin
+
+    def dyn(shape, x, y, w, h, grade="0.79"):
+        el = ET.Element("dynamics", shape=shape, grade=grade)
+        ET.SubElement(el, "bounds", x=str(x), y=str(y), w=str(w), h=str(h))
+        return el
+
+    root = ET.Element("sheet")
+    for el in (dyn("DYNAMICS_F", 300, 150, 20, 30), dyn("DYNAMICS_F", 700, 400, 20, 30),
+               dyn("DYNAMICS_MF", 900, 400, 48, 30)):
+        root.append(el)
+    staves = [_five_lines(100), _five_lines(300), _five_lines(500)]
+    system = p.System(0, "sheet#3", 0, staves, ET.Element("system"), il=20.0)
+    found, kinds = p.ink_dynamics([system], {"sheet#3": (ink, root)})
+    got = sorted((k, x // 100) for _s, x, _y, k in found)
+    assert got == [("f", 3), ("f", 7), ("f", 12), ("mf", 9)], got
+    assert {"f", "mf"} <= kinds
+    # an engine "p" the ink was not searched for stays; one it was is dropped
+    engine = [(2, 500, 500, "p"), (2, 1500, 500, "f")]
+    merged = p.merge_dynamics(engine, found, kinds | {"p"}, 20.0)
+    assert (2, 500, 500, "p") not in merged and (2, 1500, 500, "f") not in merged
+    merged = p.merge_dynamics(engine, found, kinds, 20.0)
+    assert (2, 500, 500, "p") in merged
+
+
+def test_one_dynamic_per_part_in_a_column_goes_to_each_part():
+    """Abba bar 1 prints f under the band's treble staff, between the
+    band's bass staff and the drums, and between the drums and the shaker
+    line: one f per part, each to the next part down, not two under the
+    bass staff and drums."""
+    p = _partitura()
+    staves = [_five_lines(100), _five_lines(300), _five_lines(500), _five_lines(700)]
+    system = p.System(0, "sheet#3", 0, staves, ET.Element("system"), il=20.0)
+    locator = p.Locator([system])
+    part_of = {id(staves[0]): 0, id(staves[1]): 0, id(staves[2]): 1, id(staves[3]): 2}
+    marks = [(2, 300, 200, "f"), (2, 302, 420, "f"), (2, 301, 630, "f")]
+    got = p.attach_dynamics(marks, locator, lambda st: part_of[id(st)])
+    assert sorted((m[2], staves.index(m[4])) for m in got) == [(200, 0), (420, 2), (630, 3)]
+    # a lone dynamic hangs under its staff
+    got = p.attach_dynamics([(2, 900, 420, "p")], locator, lambda st: part_of[id(st)])
+    assert staves.index(got[0][4]) == 1
+
+
+def test_a_cue_names_the_staff_it_stands_over_within_a_part():
+    """A cue between two staves of one part names the lower ("Hrns/Bar./
+    Trb." under the band's treble staff is the bass staff's); between two
+    parts, the nearer ("Drumset" just over the drums)."""
+    p = _partitura()
+    staves = [_five_lines(100), _five_lines(300), _five_lines(500)]
+    system = p.System(0, "sheet#3", 0, staves, ET.Element("system"), il=20.0)
+    part_of = {id(staves[0]): 0, id(staves[1]): 0, id(staves[2]): 1}
+    pick = lambda y: staves.index(p.label_staff(system, y, lambda st: part_of[id(st)]))  # noqa: E731
+    assert pick(60) == 0
+    assert pick(230) == 1
+    assert pick(480) == 2
+    assert pick(400) == 1
+
+
+def test_cue_text_keeps_cues_and_drops_what_is_not_one():
+    p = _partitura()
+    assert p._label_text("W.W./Crn./Trp. \u2014") == "W.W./Crn./Trp."
+    assert p._label_text("Hms/Bar./Trb.") == "Hrns/Bar./Trb."
+    assert p._label_text("Cm./Trp.") == "Crn./Trp."
+    assert p._label_text("Hrns/Alto Sax./Ten. Sax,") == "Hrns/Alto Sax./Ten. Sax"
+    assert p._label_text("ad lib.)") is None          # half a line
+    assert p._label_text("“Dancing Queen”") is None   # a song name
+    assert p._label_text("= 100") is None
+    assert p._label_text("/Glockenspiel") is None
+    assert p._label_text("WINDLHINES:") is None            # no cue word: a misread
+    assert p._label_text("Arranged by LES TAYL") is None   # the header's credit
+    assert p._label_text("Crn./Trp. (muted)") == "Crn./Trp. (muted)"
+    assert p._cue_words("Hrns/Trb./Bar./Ten. Sax.")
+    assert not p._cue_words("CTen. Sax")
+
+
+def test_engine_text_under_a_cue_read_here_is_not_written_twice():
+    p = _partitura()
+    cues = [(4, 300, 2700, "W.W./Flug./Xylo.", (526, 2672, 760, 2700))]
+    engine = [(6, 238, 2694, "= 136 W.W./Flug./Xylo."), (4, 530, 2690, "W.W./Flug./Xylo"),
+              (4, 310, 2628, "“Mamma Mia”")]
+    assert p.engine_texts_left(engine, cues, 20.0) == [(6, 238, 2694, "= 136 W.W./Flug./Xylo."),
+                                                       (4, 310, 2628, "“Mamma Mia”")]
+    cues = [(6, 526, 2686, "W.W./Flug./Xylo.", (526, 2672, 760, 2700))]
+    assert p.engine_texts_left(engine[:1], cues, 20.0) == []
+
+
+def test_a_cue_between_systems_belongs_to_the_one_whose_ink_it_touches():
+    """"W.W./Glockenspiel" two interlines under one system's last staff
+    names the next system, whose notes rise to just under it."""
+    import numpy as np
+
+    p = _partitura()
+    upper = p.System(0, "sheet#5", 0, [_five_lines(100)], ET.Element("system"), il=20.0)
+    lower = p.System(0, "sheet#5", 1, [_five_lines(500)], ET.Element("system"), il=20.0)
+    ink = np.zeros((800, 2000), bool)
+    ink[430:500, 1500:1503] = True    # a stem rising from the lower system
+    box = (1450, 380, 1700, 410)
+    assert p.cue_system([upper, lower], ink, box) is lower
+    ink[:] = False
+    ink[180:300, 1500:1503] = True    # a stem hanging from the upper system
+    box = (1450, 310, 1700, 340)
+    assert p.cue_system([upper, lower], ink, box) is upper
+
+
+def test_first_page_of_music_is_found_by_its_ink():
+    """The header is read off the page image of the first sheet with a
+    system, matched by ink: a cover page before it is skipped even when
+    the numbers do not line up."""
+    import numpy as np
+    from PIL import Image
+
+    p = _partitura()
+    folder = _SCRATCH / "first-music-page"
+    folder.mkdir(parents=True)
+    rng = np.random.default_rng(3)
+    music = rng.random((700, 500)) < 0.15
+    cover = rng.random((700, 500)) < 0.15
+    Image.fromarray(np.where(cover, 0, 255).astype(np.uint8)).save(folder / "page_001.png")
+    Image.fromarray(np.where(music, 0, 255).astype(np.uint8)).save(folder / "page_002.png")
+    system = p.System(0, "sheet#1", 0, [_five_lines(100)], ET.Element("system"), il=20.0)
+    # the sheet is #1 in the book but its page image is page_002
+    assert p.first_music_page(folder, [system], {"sheet#1": (music, None)}) == folder / "page_002.png"
+    assert p.first_music_page(folder, [], {}) is None
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()

@@ -1,6 +1,6 @@
 {
   "piece": "Abba Gold - Conductor, first page of music",
-  "page": "competitor/songscription/abba-p1-original.pdf (the same page is results/convert/Abba Gold - Conductor (1)/paged/page_003.png), read by eye. 'f' is printed under the upper band staff, the lower band staff, the drumset and the shaker.",
+  "page": "competitor/songscription/abba-p1-original.pdf (the same page is results/convert/Abba Gold - Conductor (1)/paged/page_003.png), read by eye. 'f' is printed three times in bar 1: under the upper band staff, between the lower band staff and the drumset (over the drumset), and between the drumset and the shaker line (over the shaker). Recounted 2026-11-25 on page_003.png: 4 was a miscount.",
   "title": "ABBA GOLD",
   "subtitle": "Dancing Queen",
   "composer": null,
@@ -11,6 +11,6 @@
     "3. © 1976 by Union Songs AB-Stockholm/Sweden. 4. © 1980 by Union Songs AB-Stockholm/Sweden"
   ],
   "part_name": ["Score C - band / harmonie / fanfare"],
-  "dynamics": 4,
+  "dynamics": 3,
   "labels": ["Band", "Drumset", "Perc.", "W.W./Crn./Trp.", "Hrns/Bar./Trb.", "Shaker (Maracas ad lib.)", "W.W./Glockenspiel"]
 }

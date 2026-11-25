@@ -70,13 +70,19 @@ def _credits(root, kind: str) -> list[str]:
 
 
 def _page1_measures(root):
-    """Each part's measures up to the first page break."""
-    for part in root.findall("part"):
+    """Each part's measures up to the first page break. A score writes its
+    `<print new-page>` in the first part only (as MusicXML asks), so the
+    break found in any part ends page 1 for every part."""
+    parts = root.findall("part")
+    end = None
+    for part in parts:
         for i, measure in enumerate(part.findall("measure")):
             pr = measure.find("print")
             if i and pr is not None and pr.get("new-page") == "yes":
+                end = i if end is None else min(end, i)
                 break
-            yield measure
+    for part in parts:
+        yield from part.findall("measure")[:end]
 
 
 def file_values(root) -> dict[str, list[str]]:

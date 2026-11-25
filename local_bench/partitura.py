@@ -23,6 +23,7 @@ Usage:
 from __future__ import annotations
 
 import io
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -37,6 +38,9 @@ import numpy as np
 BENCH_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BENCH_DIR))
 sys.path.insert(0, str(BENCH_DIR.parent / "app"))
+# the page text is read by tesseract (see refinish.py)
+os.environ.setdefault("TESSERACT_BIN", "/opt/homebrew/bin/tesseract")
+os.environ.setdefault("TESSDATA_DIR", str(BENCH_DIR / "tools" / "tessdata"))
 
 from drum_ink import _line_y, _runs, _sheets  # noqa: E402
 
@@ -2450,6 +2454,552 @@ def _score_layout(score: ET.Element, systems: list[System], pages: dict) -> None
     score.insert(at, d)
 
 
+# --------------------------------------------------------------------------
+# dynamics from the ink
+# --------------------------------------------------------------------------
+
+# A printed dynamic matches one of the book's own dynamics this well
+# (normalised correlation of the ink); the next best thing on Abba, the
+# "P" of the margin name "Perc.", scores 0.63, the weakest true f 0.72.
+DYNAMIC_MATCH = 0.7
+# Audiveris' dynamics of this grade are the book's own glyphs to look for
+DYNAMIC_EXEMPLAR_GRADE = 0.7
+DYNAMIC_EXEMPLARS = 3            # per kind, the best graded
+
+
+def _dynamic_exemplars(pages: dict) -> dict[str, list[np.ndarray]]:
+    """{kind: [ink]} of the dynamics Audiveris read with a good grade, each
+    one the book's own engraving of that dynamic. An exemplar counts only
+    when the ink agrees with it: another exemplar of its kind matches it,
+    or it is the only one of its kind and graded high (Abba's "ff" read
+    off a note head and "Hrns/" is graded 0.72 and matches no other ff)."""
+    found: dict[str, list[tuple[float, np.ndarray]]] = {}
+    for _name, (ink, root) in pages.items():
+        for el in root.iter("dynamics"):
+            shape, b = el.get("shape") or "", el.find("bounds")
+            grade = float(el.get("grade") or 0)
+            if not shape.startswith("DYNAMICS_") or b is None or grade < DYNAMIC_EXEMPLAR_GRADE:
+                continue
+            x, y, w, h = (int(float(b.get(k))) for k in "xywh")
+            if x < 2 or y < 2:
+                continue
+            glyph = ink[y - 2:y + h + 2, x - 2:x + w + 2].astype(np.float32)
+            if glyph.size and glyph.std() > 0:
+                found.setdefault(shape[len("DYNAMICS_"):].lower(), []).append((grade, glyph))
+    out = {}
+    for kind, items in found.items():
+        good = []
+        for k, (grade, glyph) in enumerate(items):
+            others = [g for j, (_gr, g) in enumerate(items) if j != k]
+            if not others:
+                if grade >= 0.75:
+                    good.append((grade, glyph))
+                continue
+            if any(_match_at(o, glyph) >= DYNAMIC_MATCH for o in others):
+                good.append((grade, glyph))
+        good.sort(key=lambda g: -g[0])
+        if good:
+            out[kind] = [g for _gr, g in good[:DYNAMIC_EXEMPLARS]]
+    # a "pp" is two of the book's "p": its right letter is one, when no
+    # "p" of its own was read well enough
+    if "p" not in out and "pp" in out:
+        out["p"] = [p for p in (_right_letter(g) for g in out["pp"]) if p is not None]
+        if not out["p"]:
+            del out["p"]
+    return out
+
+
+def _right_letter(glyph: np.ndarray) -> np.ndarray | None:
+    """The right-hand letter of a two-letter dynamic: the ink right of
+    the emptiest column in its middle third, trimmed, with the two-pixel
+    margin the exemplars have."""
+    w = glyph.shape[1]
+    cols = glyph[:, w // 3: 2 * w // 3].sum(axis=0)
+    if not len(cols):
+        return None
+    cut = w // 3 + int(np.argmin(cols))
+    right = glyph[:, cut:]
+    xs = np.where(right.sum(axis=0) > 0)[0]
+    if len(xs) < 3:
+        return None
+    right = right[:, max(0, xs[0] - 2):xs[-1] + 3]
+    return right if right.std() > 0 else None
+
+
+def _match_at(a: np.ndarray, b: np.ndarray) -> float:
+    """Best normalised correlation of the smaller glyph slid over the
+    larger (two crops of one glyph differ by a pixel or two)."""
+    big, small = (a, b) if a.shape[0] >= b.shape[0] and a.shape[1] >= b.shape[1] else (b, a)
+    if small.shape[0] > big.shape[0] or small.shape[1] > big.shape[1]:
+        pad = np.zeros((max(a.shape[0], b.shape[0]), max(a.shape[1], b.shape[1])), np.float32)
+        pad[:big.shape[0], :big.shape[1]] = big
+        big = pad
+    return float(cv2.matchTemplate(big, small, cv2.TM_CCOEFF_NORMED).max())
+
+
+def ink_dynamics(systems: list[System], pages: dict) -> tuple[list[tuple], set[str]]:
+    """Every printed dynamic found in the ink: (sheet ordinal, x, y, kind)
+    of its centre, and the kinds that could be looked for. Each sheet is
+    searched for the book's own engraving of each dynamic (see
+    `_dynamic_exemplars`), so a dynamic Audiveris read once is found
+    wherever else it is printed. Overlapping matches keep the best; a
+    match left of the system (a margin name's "P") or away from every
+    system is not a dynamic."""
+    exemplars = _dynamic_exemplars(pages)
+    hits = []
+    for name, (ink, _root) in pages.items():
+        mine = [s for s in systems if s.name == name]
+        if not mine:
+            continue
+        page = ink.astype(np.float32)
+        for kind, glyphs in exemplars.items():
+            for glyph in glyphs:
+                if glyph.shape[0] > page.shape[0] or glyph.shape[1] > page.shape[1]:
+                    continue
+                score = cv2.matchTemplate(page, glyph, cv2.TM_CCOEFF_NORMED)
+                ys, xs = np.where(score >= DYNAMIC_MATCH)
+                for y, x in zip(ys, xs):
+                    hits.append((float(score[y, x]), name, kind,
+                                 x + glyph.shape[1] / 2, y + glyph.shape[0] / 2,
+                                 glyph.shape[1], glyph.shape[0]))
+    # longer dynamics first: the "f" of an "mf" or "ff", the "p" of a
+    # "pp", matches as well as the whole and must not stand on its own
+    hits.sort(key=lambda h: (-len(h[2]), -h[0]))
+    kept = []
+    for h in hits:
+        if any(k[1] == h[1] and abs(k[3] - h[3]) < 0.5 * (k[5] + h[5]) - 0.1 * min(k[5], h[5])
+               and abs(k[4] - h[4]) < 0.6 * max(k[6], h[6]) for k in kept):
+            continue
+        kept.append(h)
+    out = []
+    for _s, name, kind, x, y, _w, _h in kept:
+        near = [s for s in systems if s.name == name
+                and s.staves[0].top(x) - 6 * s.il <= y <= s.staves[-1].bottom(x) + 6 * s.il]
+        if not near:
+            continue
+        system = near[0]
+        if x < min(st.left for st in system.staves) - 0.5 * system.il:
+            continue  # the margin: a part name's letters
+        out.append((_sheet_index(name), int(x), int(y), kind))
+    out.sort()
+    return out, set(exemplars)
+
+
+def merge_dynamics(engine: list[tuple], ink: list[tuple], kinds: set[str],
+                   il: float) -> list[tuple]:
+    """The dynamics to write: every one found in the ink, and those
+    Audiveris read of a kind the ink could not look for. One Audiveris
+    read of a kind the ink was searched for and did not confirm is a
+    misreading (a "p" read off a note head) and is dropped."""
+    out = list(ink)
+    for mark in engine:
+        sheet, x, y, kind = mark
+        if kind in kinds:
+            continue
+        if any(m[0] == sheet and abs(m[1] - x) < 2 * il and abs(m[2] - y) < 2 * il for m in out):
+            continue
+        out.append(mark)
+    return sorted(out)
+
+
+# --------------------------------------------------------------------------
+# words printed inside a system: player and instrument cues
+# --------------------------------------------------------------------------
+
+# A letter of a cue: this tall and wide, in interlines
+LABEL_LETTER_H = (0.5, 1.8)
+LABEL_LETTER_W = (0.15, 2.0)
+LABEL_MIN_LETTERS = 3
+# Letters printed touching: a piece of letter height up to this wide
+# (interlines), when no more than this share of its box is ink
+LABEL_WORD_W = 8.0
+LABEL_WORD_FILL = 0.45
+# Letters closer than this (interlines) are one line of words
+LABEL_JOIN_IL = 1.0
+# How far above a system's top staff its cues stand (the first one on a
+# page has the page header above it)
+LABEL_ABOVE_IL = 8.5
+LABEL_BELOW_IL = 4.0
+# Characters a cue prints; a read with others is a misread
+_LABEL_TEXT = re.compile(r"[A-Za-z0-9.,/+()'\-: &]+")
+
+
+def _without_long_lines(ink: np.ndarray, il: float) -> np.ndarray:
+    """The ink with every horizontal run longer than four interlines taken
+    out: staff lines, beams' long edges and a cue's extension line."""
+    long = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_OPEN,
+                            cv2.getStructuringElement(cv2.MORPH_RECT, (int(4 * il), 1)))
+    return ink & ~long.astype(bool)
+
+
+def _label_rows(ink: np.ndarray, mine: list[System]) -> list[tuple[int, int, int, int]]:
+    """Boxes of the lines of words printed inside the systems of a sheet,
+    found in the ink with the staff lines taken out: runs of at least
+    three letter-sized pieces of ink outside every staff, close enough
+    to be one line, grown by the dots and slashes beside them."""
+    il = float(np.median([s.il for s in mine]))
+    bits = _without_long_lines(ink, il).astype(np.uint8)
+    n, _lab, stats, _ = cv2.connectedComponentsWithStats(bits, 8)
+    comps = [tuple(int(v) for v in stats[i][:4]) for i in range(1, n)
+             # touching letters ("Hrns/Trb." prints as one piece) are wide;
+             # a beam as wide is solid ink
+             if stats[i][2] <= 2.5 * il
+             or stats[i][4] <= LABEL_WORD_FILL * stats[i][2] * stats[i][3]]
+
+    def in_staff(x, cy):
+        return any(st.top(x) - 0.4 * il <= cy <= st.bottom(x) + 0.4 * il
+                   for s in mine for st in s.staves)
+
+    def in_band(x, cy):
+        return any(s.staves[0].top(x) - LABEL_ABOVE_IL * il <= cy
+                   <= s.staves[-1].bottom(x) + LABEL_BELOW_IL * il
+                   and x >= min(st.left for st in s.staves) - 0.5 * il for s in mine)
+
+    letters = [c for c in comps
+               if LABEL_LETTER_H[0] * il <= c[3] <= LABEL_LETTER_H[1] * il
+               and LABEL_LETTER_W[0] * il <= c[2] <= LABEL_WORD_W * il
+               and not in_staff(c[0], c[1] + c[3] / 2) and in_band(c[0], c[1] + c[3] / 2)]
+    seed = np.zeros_like(bits)
+    for x, y, w, h in letters:
+        seed[y:y + h, x:x + w] = 1
+    seed = cv2.dilate(seed, cv2.getStructuringElement(cv2.MORPH_RECT,
+                                                      (max(1, int(LABEL_JOIN_IL * il)), 1)))
+    m, _l, rows, _ = cv2.connectedComponentsWithStats(seed, 8)
+    found = []
+    for i in range(1, m):
+        x, y, w, h, _a = rows[i]
+        mine_letters = [c for c in letters
+                        if x <= c[0] + c[2] / 2 <= x + w and y <= c[1] + c[3] / 2 <= y + h]
+        if len(mine_letters) < LABEL_MIN_LETTERS:
+            continue
+        found.append([min(c[0] for c in mine_letters), min(c[1] for c in mine_letters),
+                      max(c[0] + c[2] for c in mine_letters),
+                      max(c[1] + c[3] for c in mine_letters)])
+    def grow(box):
+        # the dots, slashes and taller capitals beside the letters: a
+        # piece of ink of letter size whose middle is in the line's rows
+        grown = True
+        while grown:
+            grown = False
+            for cx, cy, cw, ch in comps:
+                x0, y0, x1, y1 = box
+                tall = y1 - y0
+                # no taller than the line nor reaching far over it (a stem
+                # cut by the staff lines), and not flat (what is left of an
+                # extension line)
+                if ch > 1.6 * tall or cy < y0 - 0.6 * tall or cw > LABEL_WORD_W * il \
+                        or cw > 2.5 * ch or not y0 - 0.2 * il <= cy + ch / 2 <= y1 + 0.2 * il:
+                    continue
+                if x0 <= cx and cx + cw <= x1:
+                    continue
+                if x0 - LABEL_JOIN_IL * il <= cx + cw and cx <= x1 + LABEL_JOIN_IL * il:
+                    box[0], box[2], grown = min(x0, cx), max(x1, cx + cw), True
+
+    # grow each line, then join the pieces of one line (rows shared, a
+    # word gap between them), until nothing changes
+    merged = True
+    while merged:
+        for box in found:
+            grow(box)
+        merged = False
+        for a in range(len(found)):
+            for b in range(a + 1, len(found)):
+                p, q = found[a], found[b]
+                rows_shared = min(p[3], q[3]) - max(p[1], q[1])
+                gap = max(p[0], q[0]) - min(p[2], q[2])
+                # one baseline allows a wider gap (a slash between two
+                # words that touches nothing: "Basses / Ten. Tuba")
+                reach = 3.0 if abs(p[3] - q[3]) <= 0.3 * il else 1.5
+                if rows_shared >= 0.5 * min(p[3] - p[1], q[3] - q[1]) and gap <= reach * il:
+                    found[a] = [min(p[0], q[0]), min(p[1], q[1]), max(p[2], q[2]), max(p[3], q[3])]
+                    del found[b]
+                    merged = True
+                    break
+            if merged:
+                break
+    return [tuple(b) for b in found if b[2] - b[0] >= 2 * il]
+
+
+# The words player and instrument cues are made of
+CUE_WORDS = set("""
+w ww crn crns cornet cornets trp trps tpt trumpet trumpets trb trbs tbn trombone trombones
+hrn hrns horn horns bar baritone alto ten tenor sax saxes flug flugel xylo glockenspiel
+glock clar clarinet clarinets oboe fl flute flutes picc piccolo bsn bassoon basses bass
+tuba tubas euph tutti solo soli duet muted open unis div drumset drums shaker maracas
+ad lib ride hh h susp cymb cym soft mallets mall perc timp sd bd tom toms st nd rd th
+1st 2nd 3rd 4th 8va vibes vib marimba bells chimes windchimes str strings pno piano gtr
+guitar rall rit accel tempo
+""".split())
+
+
+def fix_titles_kind(text: str) -> str | None:
+    """The kind the header reader gives a line when it is a credit
+    (arranger, composer, lyricist, rights, date), else None."""
+    sys.path.insert(0, str(BENCH_DIR.parent))
+    from app import fix_titles
+
+    kind = fix_titles._classify(text, "right", [])
+    return kind if kind in ("arranger", "composer", "lyricist", "rights", "date") else None
+
+
+def _rn(text: str) -> str:
+    """ "rn" printed tight reads as "m": no instrument is abbreviated "Hms"
+    or "Cm.", they are "Hrns" and "Crn."."""
+    return re.sub(r"\b(?:H|C)m(s?)\b",
+                  lambda m: {"H": "Hrn", "C": "Crn"}[m.group(0)[0]] + m.group(1), text)
+
+
+def _cue_words(text: str) -> bool:
+    """Every word of the line is one a cue is made of, letter for letter."""
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", text.lower()) if w]
+    return bool(words) and all(w in CUE_WORDS or w.isdigit() for w in words)
+
+
+def _label_text(text: str | None) -> str | None:
+    """A cue as it is written, or None for a read that is not one: it
+    needs three letters, only the characters a cue prints, and no tempo
+    or song name (those are read elsewhere)."""
+    if not text:
+        return None
+    text = re.sub(r"\s*[-_\u2014\u2013~]+\s*$", "", " ".join(text.split()))
+    if re.search(r"[‘’“”\"]", text):
+        return None  # a song's name in quotes: Audiveris and the header reader take it
+    text = re.sub(r"^[-_~']+\s*", "", text)
+    if sum(c.isalpha() for c in text) < 3 or not _LABEL_TEXT.fullmatch(text):
+        return None
+    if "=" in text or re.fullmatch(r"[\d\W]+", text):
+        return None
+    if text.startswith("/") or text.count("(") != text.count(")"):
+        return None  # half a line read ("ad lib.)" of a smudged "Shaker (Maracas ad lib.)")
+    text = _rn(re.sub(r"[\s.,]*,[\s.,]*$", "", text))
+    # one word at least is a cue's: a misread ("WINDLHINES") is none
+    if not any(w in CUE_WORDS for w in re.split(r"[^a-z0-9]+", text.lower()) if w):
+        return None
+    if fix_titles_kind(text):
+        return None  # a credit line of the page header ("Arranged by ...")
+    # a word of the cue has a vowel, or is an abbreviation ("Trb.", "Crn.")
+    tokens = [t for t in re.split(r"[\s/+()]+", text) if t]
+    if not any(re.search(r"[aeiouyAEIOUY]", t) and sum(c.isalpha() for c in t) >= 3
+               or re.fullmatch(r"[A-Z][a-z]{1,4}\.", t) for t in tokens):
+        return None
+    return text
+
+
+def ink_labels(systems: list[System], pages: dict) -> list[tuple[int, float, float, str]]:
+    """(sheet ordinal, x, y, text) of the words printed inside the systems:
+    player and instrument cues ("W.W./Crn./Trp.", "Hrns/Bar./Trb.",
+    "Drumset", "Shaker (Maracas ad lib.)") that Audiveris reads seldom.
+    Each line found in the ink (`_label_rows`) is read on its own, many
+    times, by the header reader (`fix_titles._read_line`); a line whose
+    reads do not agree is not written."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from PIL import Image
+
+    sys.path.insert(0, str(BENCH_DIR.parent))
+    from app import fix_titles
+
+    jobs = []
+    for name, (ink, _root) in pages.items():
+        mine = [s for s in systems if s.name == name]
+        if not mine:
+            continue
+        # read with the staff lines and extension lines out of the way
+        il = float(np.median([s.il for s in mine]))
+        page = Image.fromarray(np.where(_without_long_lines(ink, il), 0, 255).astype(np.uint8))
+        for box in _label_rows(ink, mine):
+            jobs.append((name, page, box))
+
+    def read(job):
+        _name, page, box = job
+        # the whole line read the same often enough; else word by word,
+        # and then only a line of known cue words (that vote lets
+        # misreads through: "CTen. Sax" off a bracket, "Y amma" off a
+        # quoted song name)
+        try:
+            whole = fix_titles._read_line(page, box, fix_titles.LINE_AGREEMENT,
+                                          whole=True, rules=True)
+            if whole:
+                return whole
+            words = fix_titles._read_line(page, box, fix_titles.LINE_AGREEMENT, rules=True)
+            return words if words and _cue_words(_rn(words)) else None
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        reads = list(pool.map(read, jobs))
+    out = []
+    for (name, _page, (x0, y0, x1, y1)), text in zip(jobs, reads):
+        text = _label_text(text)
+        if text:
+            out.append((_sheet_index(name), float(x0), (y0 + y1) / 2, text, (x0, y0, x1, y1)))
+    return out
+
+
+def _text_key(text: str) -> str:
+    return "".join(c for c in text.lower() if c.isalnum())
+
+
+def engine_texts_left(engine: list[tuple], cues: list[tuple], il: float) -> list[tuple]:
+    """Audiveris' texts that no cue read here stands on: a cue read with a
+    vote replaces the engine's reading of the same line (its OCR reads
+    "Hrns" as "Hms" and drops "W.W./Crn./Trp." for want of a vowel). The
+    same line is one at the cue's height that starts inside the cue, or
+    holds the cue's words (Audiveris joins a tempo to it: "= 136
+    W.W./Flug./Xylo." starts at the metronome mark)."""
+    def same(sheet, x, y, text, cue):
+        s, _x, _y, words, b = cue
+        if s != sheet or not b[1] - il <= y <= b[3] + il:
+            return False
+        if b[0] - il <= x <= b[2] + il:
+            return True
+        a, c = _text_key(words), _text_key(text)
+        return bool(a) and bool(c) and (a in c or c in a)
+
+    return [(sheet, x, y, text) for sheet, x, y, text in engine
+            if not any(same(sheet, x, y, text, cue) for cue in cues)]
+
+
+def cue_system(systems: list[System], ink: np.ndarray, box: tuple) -> System | None:
+    """The system a cue belongs to. Inside a system's height, that one.
+    Between two systems, the one whose ink it stands closer to, looking
+    straight up and down from the cue: a cue is printed tight against
+    what it names ("W.W./Glockenspiel" two interlines under the drum
+    staff of one system names the band staff of the next, whose notes
+    rise to just under it)."""
+    x0, y0, x1, y1 = box
+    xm = (x0 + x1) / 2
+    mine = sorted(systems, key=lambda s: s.staves[0].top(xm))
+    if not mine:
+        return None
+    for s in mine:
+        if s.staves[0].top(xm) <= (y0 + y1) / 2 <= s.staves[-1].bottom(xm):
+            return s
+    above = [s for s in mine if s.staves[-1].bottom(xm) < y0]
+    below = [s for s in mine if s.staves[0].top(xm) > y1]
+    if not above or not below:
+        return (below or above)[0] if not above else above[-1]
+    upper, lower = above[-1], below[0]
+    band = ink[:, max(0, int(x0)):int(x1) + 1]
+    rows = np.where(band.any(axis=1))[0]
+    up = rows[(rows < y0) & (rows >= upper.staves[-1].bottom(xm) - 1)]
+    down = rows[(rows > y1) & (rows <= lower.staves[0].top(xm) + 1)]
+    gap_up = y0 - (up.max() if len(up) else upper.staves[-1].bottom(xm))
+    gap_down = (down.min() if len(down) else lower.staves[0].top(xm)) - y1
+    return upper if gap_up < gap_down else lower
+
+
+# --------------------------------------------------------------------------
+# the page header and footer
+# --------------------------------------------------------------------------
+
+# A page image is a sheet's when their ink agrees this well, both shrunk
+# to a twentieth (correlation; the same page scores 0.96 and more on
+# Abba, any other page 0.23 or less)
+PAGE_MATCH = 0.8
+
+
+def _small_ink(image) -> np.ndarray:
+    from PIL import Image
+
+    small = image.convert("L").resize((124, 175), Image.BILINEAR)
+    return (np.asarray(small, dtype=np.float32) < 200).astype(np.float32)
+
+
+def first_music_page(work: Path, systems: list[System], pages: dict) -> Path | None:
+    """The page image of the first sheet that holds a system: the page
+    whose header and footer the score prints (cover and notes pages hold
+    no system). The page_NNN.png of the sheet's own number when its ink
+    is the sheet's, else the page image whose ink is; None when no page
+    image matches."""
+    from PIL import Image
+
+    if not systems:
+        return None
+    name = min((s.name for s in systems), key=_sheet_index)
+    sheet = _small_ink(Image.fromarray(np.where(pages[name][0], 0, 255).astype(np.uint8)))
+    pngs = sorted(work.glob("page_???.png"))
+    own = work / f"page_{_sheet_index(name) + 1:03d}.png"
+    for png in ([own] if own.exists() else []) + [p for p in pngs if p != own]:
+        with Image.open(png) as im:
+            ink = _small_ink(im)
+        if ink.std() > 0 and sheet.std() > 0 \
+                and float(np.corrcoef(ink.ravel(), sheet.ravel())[0, 1]) >= PAGE_MATCH:
+            return png
+    return None
+
+
+def page_text(work: Path, out: Path, systems: list[System], pages: dict) -> list[str]:
+    """The header and footer of the first page of music written into the
+    score by the reader every conversion uses (`fix_titles.fix`): title,
+    subtitle, creators, rights and the part label as credits. Returns the
+    lines written."""
+    page = first_music_page(work, systems, pages)
+    if page is None:
+        print("  page text: no page image matches the first sheet of music", flush=True)
+        return []
+    sys.path.insert(0, str(BENCH_DIR.parent))
+    from app import fix_titles
+
+    return fix_titles.fix(page, out)
+
+
+def label_staff(system: System, y: float, part_of) -> Staff:
+    """The staff a cue printed at height y names. Inside a staff, that
+    staff; over the top one or under the last, that one. Between two
+    staves of one part, the lower: a cue stands over what it names
+    ("Hrns/Bar./Trb." between the band's two staves is the lower one).
+    Between two parts, the nearer ("Drumset" over the drums, "Basses/Ten.
+    Tuba" under the band)."""
+    staves = system.staves
+    x = staves[0].left
+    for st in staves:
+        if st.top(x) <= y <= st.bottom(x):
+            return st
+    if y < staves[0].top(x):
+        return staves[0]
+    for upper, lower in zip(staves, staves[1:]):
+        if upper.bottom(x) < y < lower.top(x):
+            if part_of(upper) == part_of(lower):
+                return lower
+            return upper if y - upper.bottom(x) < lower.top(x) - y else lower
+    return staves[-1]
+
+
+def attach_dynamics(dynamics: list[tuple], locator: "Locator",
+                    part_of) -> list[tuple]:
+    """(sheet, x, y, kind, staff) for each dynamic: the staff it speaks
+    to. A dynamic hangs under its staff (`Locator.staff_at`), except in a
+    column of one kind printed once per part where the system has more
+    staves than parts: the engraver gave each player one, top to bottom,
+    and the lower ones then stand over their staff (Abba bar 1: f under
+    the band, over the drumset, over the shaker line)."""
+    out, done = [], set()
+    for mark in dynamics:
+        if mark in done:
+            continue
+        sheet, x, y, kind = mark
+        system = locator.system_at(sheet, y)
+        if system is None:
+            continue
+        column = sorted((m for m in dynamics if m[0] == sheet and m[3] == kind
+                         and abs(m[1] - x) <= 1.5 * system.il
+                         and locator.system_at(sheet, m[2]) is system),
+                        key=lambda m: m[2])
+        parts = []
+        for st in system.staves:
+            if part_of(st) not in [part_of(p) for p in parts]:
+                parts.append(st)
+        if 1 < len(column) == len(parts) < len(system.staves):
+            for m, st in zip(column, parts):
+                out.append(m + (st,))
+                done.add(m)
+            continue
+        out.append(mark + (locator.staff_at(system, y),))
+        done.add(mark)
+    return sorted(out, key=lambda m: m[:4])
+
+
 def convert(work: Path, out: Path) -> dict:
     omr = next(work.glob("*.omr"))
     systems, pages = read_layout(omr)
@@ -2717,14 +3267,28 @@ def convert(work: Path, out: Path) -> dict:
             if b is not None and re.fullmatch(r"(sim(ile)?|ad lib|a tempo|div|unis)\.?", value, re.I):
                 texts.append((_sheet_index(name), float(b.get("x")),
                               float(b.get("y")) + float(b.get("h")) / 2, value))
-    for sheet, x, y, kind in dynamics:
+    try:
+        labels = ink_labels(systems, pages)
+    except Exception as exc:
+        print(f"  cues from the ink skipped: {exc}", flush=True)
+        labels = []
+    texts = engine_texts_left(texts, labels, float(np.median([s.il for s in systems])))
+    try:
+        found, kinds = ink_dynamics(systems, pages)
+    except Exception as exc:
+        print(f"  dynamics from the ink skipped: {exc}", flush=True)
+        found, kinds = [], set()
+    dynamics = merge_dynamics(dynamics, found, kinds, float(np.median([s.il for s in systems])))
+    for sheet, x, y, kind, staff in attach_dynamics(dynamics, locator,
+                                                    lambda st: part_of_staff(st)[0]):
         hit = locator.measure_at(sheet, x, y)
         if hit is None:
             continue
         i, system, _k = hit
-        n, staff_no = part_of_staff(locator.staff_at(system, y))
+        n, staff_no = part_of_staff(staff)
         m = part_els[n].findall("measure")[i]
-        dtype = _direction(m, "below", staff_no, onset_at(i, x - system.shift(y)))
+        dtype = _direction(m, "above" if y < staff.top(x) else "below", staff_no,
+                           onset_at(i, x - system.shift(y)))
         ET.SubElement(ET.SubElement(dtype, "dynamics"), kind)
         placed["dynamics"] += 1
     for number, (sheet, x0, x1, y, kind) in enumerate(hairpins):
@@ -2759,6 +3323,21 @@ def convert(work: Path, out: Path) -> dict:
                            onset_at(i, x - system.shift(y)))
         ET.SubElement(dtype, "words").text = text
         placed["words"] += 1
+    placed["cues"] = 0
+    for sheet, x, y, text, box in labels:
+        name = next(n for n in pages if _sheet_index(n) == sheet)
+        system = cue_system([s for s in systems if s.name == name], pages[name][0], box)
+        k = locator.bar_at(system, x, y) if system is not None else None
+        if k is None:
+            continue
+        i = locator.first[id(system)] + k
+        staff = label_staff(system, y, lambda st: part_of_staff(st)[0])
+        n, staff_no = part_of_staff(staff)
+        m = part_els[n].findall("measure")[i]
+        dtype = _direction(m, "above" if y < staff.top(x) else "below", staff_no,
+                           onset_at(i, x - system.shift(y)))
+        ET.SubElement(dtype, "words").text = text
+        placed["cues"] += 1
     print("  placed from the page: " + ", ".join(f"{v} {k}" for k, v in placed.items()), flush=True)
     stats["placed"] = placed
 
@@ -2780,6 +3359,14 @@ def convert(work: Path, out: Path) -> dict:
     else:
         print("  structure marks (repeats, voltas, segno, coda): not placed, "
               "app/structure_marks.py is not here yet", flush=True)
+    try:
+        written = page_text(work, out, systems, pages)
+    except Exception as exc:
+        print(f"  page text skipped: {exc}", flush=True)
+        written = []
+    for line in written:
+        print(f"  page text: {line}", flush=True)
+    stats["page text"] = written
     print(f"wrote {out}", flush=True)
     return stats
 
