@@ -2423,6 +2423,28 @@ def test_text_score_counts_what_the_page_prints():
     assert text_score.matches("Danzón no. 2", "Danzon no. 2")
 
 
+def test_marks_are_not_placed_by_number_when_the_export_outruns_the_page():
+    """The page numbering has one entry per bar on the page. An export with
+    more bars than that used to stop the step with an IndexError."""
+    def score(bars):
+        return ("<score-partwise><part id='P1'>" + "".join(
+            f"<measure number='{i + 1}'>{body}<note><pitch><step>C</step>"
+            "<octave>4</octave></pitch><duration>4</duration></note></measure>"
+            for i, body in enumerate(bars)) + "</part></score-partwise>")
+
+    letter = ("<direction><direction-type><rehearsal>A</rehearsal>"
+              "</direction-type></direction>")
+    folder = _SCRATCH / "export-outruns-page"
+    folder.mkdir()
+    base, export = folder / "base.musicxml", folder / "export.musicxml"
+    base.write_text(score(["", "", ""]))
+    export.write_text(score(["", "", letter]))
+    assert postprocess.graft_numbered(base, export, [1, 2]) == 0
+    assert postprocess.graft_numbered(base, export, [1, 2, 3]) == 1
+    assert ET.parse(base).getroot().findall("part/measure")[2].find(
+        ".//rehearsal").text == "A"
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()
