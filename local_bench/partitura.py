@@ -2873,7 +2873,9 @@ def cue_system(systems: list[System], ink: np.ndarray, box: tuple) -> System | N
     if not mine:
         return None
     for s in mine:
-        if s.staves[0].top(xm) <= (y0 + y1) / 2 <= s.staves[-1].bottom(xm):
+        # a cue set on the top line itself ("W.W./Crn./Trp." in Abba bar 1)
+        # reaches into the system without its middle being inside
+        if s.staves[0].top(xm) <= y1 and y0 <= s.staves[-1].bottom(xm):
             return s
     above = [s for s in mine if s.staves[-1].bottom(xm) < y0]
     below = [s for s in mine if s.staves[0].top(xm) > y1]
