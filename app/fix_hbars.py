@@ -903,6 +903,88 @@ def stack_numbers(omr_path: Path, hbars: list[dict]) -> list[int]:
     return numbers
 
 
+def _system_stacks(omr_path: Path) -> list[list[tuple[int, str | None]]]:
+    """Per system in reading order, (stack ordinal, special) for each of its
+    stacks, with the ordinals `_iter_stacks` and `stack_numbers` use."""
+    out, ordinal = [], 0
+    with zipfile.ZipFile(omr_path) as z:
+        sheets = sorted(
+            {n.split("/")[0] for n in z.namelist() if n.startswith("sheet#")},
+            key=lambda s: int(s.split("#")[1]))
+        for sheet in sheets:
+            root = ET.fromstring(z.read(f"{sheet}/{sheet}.xml")
+                                 .decode("utf-8", "replace"))
+            for system in root.iter("system"):
+                staff = system.find(".//staff")
+                if staff is None or len(staff.findall("lines/line")) < 5:
+                    continue
+                stacks = system.findall("stack")
+                out.append([(ordinal + k, s.get("special"))
+                            for k, s in enumerate(stacks)])
+                ordinal += len(stacks)
+    return out
+
+
+def export_bar_numbers(omr_path: Path, export_path: Path,
+                       numbers: list[int]) -> list[int | None]:
+    """Printed bar number of every measure of the export's first part, from
+    `numbers` (one per stack, `stack_numbers`).
+
+    The export is not one measure per stack. Audiveris leaves out a stack
+    it marked CAUTIONARY (the courtesy signature after a system's last
+    barline), and writes a multirest stack as one measure carrying
+    <multiple-rest>N</multiple-rest> and N-1 bare rest measures after it.
+    Bacchanale's 120 stacks became 179 measures that way, Adele Trumpet
+    1's 82 became 103. Each system line of the export is walked against the
+    stacks of its system: a measure that opens a stack takes the stack's
+    number, a multirest's continuation measures count on from it (never
+    into the next stack's bars). A measure no stack accounts for gets None,
+    so nothing is placed by a number that is not its own."""
+    part = ET.parse(export_path).getroot().find("part")
+    measures = part.findall("measure") if part is not None else []
+    lines: list[list] = []
+    for i, m in enumerate(measures):
+        p = m.find("print")
+        if i == 0 or (p is not None and (p.get("new-system") == "yes"
+                                         or p.get("new-page") == "yes")):
+            lines.append([])
+        lines[-1].append(m)
+    systems = [[o for o, special in system if special != "CAUTIONARY"]
+               for system in _system_stacks(omr_path)]
+    if len(systems) != len(lines):
+        # The line breaks do not say which system a measure is on: walk
+        # the stacks of the whole score in order instead.
+        systems = [[o for system in systems for o in system]]
+        lines = [measures]
+
+    def printed(ordinal: int) -> int | None:
+        return numbers[ordinal] if ordinal < len(numbers) else None
+
+    out: list[int | None] = []
+    for stacks, line in zip(systems, lines):
+        s, left, first, last = 0, 0, None, None
+        for m in line:
+            if left:
+                left -= 1
+                first += 1
+                out.append(first if last is None or first <= last else None)
+                continue
+            if s >= len(stacks):
+                out.append(None)
+                continue
+            ordinal = stacks[s]
+            s += 1
+            first = printed(ordinal)
+            out.append(first)
+            mr = m.find(".//multiple-rest")
+            if (first is not None and mr is not None
+                    and (mr.text or "").strip().isdigit()):
+                left = int(mr.text) - 1
+                after = printed(ordinal + 1)
+                last = after - 1 if after is not None else None
+    return out
+
+
 def _rest_only(measure) -> bool:
     """A measure with rests and nothing sounding. An engine that misread a
     printed multirest can leave one of these, or several, or a marked one
