@@ -660,3 +660,175 @@ def place_boxed_numbers(omr_path: Path, result_path: Path, hbars: list[dict],
     if placed:
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
     return placed
+
+
+# ------------------------------------------------- a term with its dashed line
+
+# A tempo or dynamic change that lasts is printed as its word and a line of
+# dashes ("rit. - - - -"). Audiveris reads the word together with the
+# dashes, and when the dashes win the sentence is all dots and the word is
+# gone. The dashes, in interlines: each short and thin, at least
+# TERM_DASHES on one line, set wider apart than an 8va bracket's.
+TERM_DASH_GAP_IL = (1.0, 4.5)
+TERM_DASHES = 4
+# the word stands within this of the first dash, on the dashes' line
+TERM_REACH_IL = 7.0
+# the terms that last, and so take a line; any other word beside dashes is
+# beside something else (the beams of a swing figure after "Bright Swing")
+LASTING_TERMS = ("rit.", "rall.", "accel.", "cresc.", "decresc.", "dim.")
+
+
+def _dash_runs(ink: np.ndarray, il: float) -> list[tuple[int, int, float]]:
+    """(left x, right x, y) of every line of dashes on a sheet."""
+    from app.cross_staff import OTTAVA_DASH_H, OTTAVA_DASH_W
+
+    _labels, comps = _components(ink)
+    dashes = sorted((x, y, w, h) for _i, x, y, w, h, area in comps
+                    if OTTAVA_DASH_W[0] * il <= w <= OTTAVA_DASH_W[1] * il
+                    and h <= OTTAVA_DASH_H * il and area >= 0.6 * w * h)
+    runs: list[list] = []
+    for d in dashes:
+        for run in runs:
+            last = run[-1]
+            gap = d[0] - (last[0] + last[2])
+            if (abs((d[1] + d[3] / 2) - (last[1] + last[3] / 2)) <= 0.25 * il
+                    and 0 < gap <= TERM_DASH_GAP_IL[1] * il):
+                run.append(d)
+                break
+        else:
+            runs.append([d])
+    # every dash joins its nearest neighbour first, so a bracket's close
+    # dashes make one close run and never a wide one of every other dash
+    return [(run[0][0], run[-1][0] + run[-1][2],
+             sum(d[1] + d[3] / 2 for d in run) / len(run))
+            for run in runs if len(run) >= TERM_DASHES
+            and float(np.median([b[0] - (a[0] + a[2]) for a, b in zip(run, run[1:])]))
+            >= TERM_DASH_GAP_IL[0] * il]
+
+
+@_once
+def dashed_terms(omr_path: Path) -> list[tuple[int, int, int, str]]:
+    """(sheet ordinal, x, y, term) for each score term printed at the
+    head of a line of dashes: the word's left edge, the dashes' height.
+    The word is the ink standing left of the first dash, on the dashes'
+    line and free of the staff; it is taken only when it reads as a
+    score term (`_reread`), or when its ink is that of one in the same
+    book that did."""
+    from PIL import Image
+
+    from app.fix_hbars import _sheet_roots
+
+    found, read, unread = [], [], []
+    with zipfile.ZipFile(omr_path) as z:
+        for sheet_index, root in _sheet_roots(omr_path):
+            interline = root.find("scale/interline")
+            if interline is None:
+                continue
+            il = float(interline.get("main"))
+            page = Image.open(io.BytesIO(z.read(
+                f"sheet#{sheet_index + 1}/BINARY.png"))).convert("L")
+            ink = np.asarray(page) < 128
+            for start, _end, y in _dash_runs(ink, il):
+                x0, y0 = max(0, int(start - TERM_REACH_IL * il)), max(0, int(y - 2.5 * il))
+                x1, y1 = int(start - 0.2 * il), int(y + 1.0 * il)
+                _labels, comps = _components(ink[y0:y1, x0:x1])
+                # letters: whole inside the window, on the dashes' line
+                letters = [(x0 + x, y0 + cy, w, h) for _i, x, cy, w, h, _a in comps
+                           if x > 0 and cy > 0 and cy + h < y1 - y0
+                           and 0.5 * il <= h <= 2.2 * il and w <= 2.5 * il
+                           and y0 + cy + h >= y - 0.6 * il]
+                if len(letters) < 2:
+                    continue
+                box = (min(c[0] for c in letters), min(c[1] for c in letters),
+                       max(c[0] + c[2] for c in letters), max(c[1] + c[3] for c in letters))
+                mask = ink[box[1]:box[3], box[0]:box[2]]
+                term = _reread(page, box, il)
+                if term is None:
+                    unread.append((sheet_index, box[0], int(y), mask))
+                elif term in LASTING_TERMS:
+                    found.append((sheet_index, box[0], int(y), term))
+                    read.append((term, mask))
+    # the same word in the same hand, where the reader failed: its ink
+    # lies on the ink of one that was read (a barline may hide either
+    # one's first letter, so the two are laid right edge to right edge)
+    for sheet_index, x, y, mask in unread:
+        scores = [(_same_ink(mask, known), term) for term, known in read]
+        if scores and max(scores)[0] >= SAME_WORD_INK:
+            found.append((sheet_index, x, y, max(scores)[1]))
+    return sorted(found)
+
+
+# two inks of one word in one book cover each other this well (0.87 between
+# two "rit." of the piano book; 0.3 for unlike words)
+SAME_WORD_INK = 0.7
+
+
+def _same_ink(a: np.ndarray, b: np.ndarray) -> float:
+    """How well two word inks cover each other over the width they
+    share, right edges together, at the best shift of a few pixels."""
+    w = min(a.shape[1], b.shape[1])
+    if w < 8 or abs(a.shape[0] - b.shape[0]) > 4:
+        return 0.0
+    a, b = a[:, a.shape[1] - w:], b[:, b.shape[1] - w:]
+    h = max(a.shape[0], b.shape[0]) + 4
+    best = 0.0
+    for dy in range(5):
+        for dx in range(-2, 3):
+            one, two = np.zeros((h, w + 4), bool), np.zeros((h, w + 4), bool)
+            one[2:2 + a.shape[0], 2:2 + w] = a
+            if dy + b.shape[0] > h:
+                continue
+            two[dy:dy + b.shape[0], 2 + dx:2 + dx + w] = b
+            best = max(best, float((one & two).sum()) / max(1, int((one | two).sum())))
+    return best
+
+
+def place_dashed_terms(omr_path: Path, result_path: Path, hbars: list[dict]) -> int:
+    """Write each term that heads a line of dashes over the bar it starts
+    in, unless that bar or a neighbour already says it (`place_text` kept
+    the sentence when Audiveris read the word). Returns terms placed."""
+    from app.fix_hbars import _locate_marks, _measure_index_by_number, _sheet_roots
+
+    terms = dashed_terms(omr_path)
+    if not terms:
+        return 0
+    # a term belongs to the staff it stands nearest: under its own system
+    # it is not over the next one (Take Five, "dim." under the staff)
+    tops = {sheet: _systems(root) for sheet, root in _sheet_roots(omr_path)}
+    over, under = [], []
+    for k, (sh, x, y, _t) in enumerate(terms):
+        systems = tops.get(sh) or []
+        if not systems:
+            continue
+        _x0, top, bottom, _il = min(systems, key=lambda s: max(s[1] - y, y - s[2], 0))
+        (over if y < top else under).append((sh, x, y, k))
+    located = _locate_marks(omr_path, hbars, over, band="above", containing=True)
+    located += _locate_marks(omr_path, hbars, under, band="below", containing=True)
+    tree = ET.parse(result_path)
+    part = tree.getroot().find("part")
+    if part is None:
+        return 0
+    measures = part.findall("measure")
+    by_number = _measure_index_by_number(measures)
+    placed = 0
+    for number, k in located:
+        term = terms[k][3]
+        bi = by_number.get(number)
+        if bi is None:
+            continue
+        # "poco a poco cresc." kept whole by `place_text` says it too
+        if any(term.lower() in (w.text or "").lower()
+               for m in measures[max(bi - 1, 0):bi + 2] for w in m.iter("words")):
+            continue
+        d = ET.Element("direction", placement="above" if any(m[3] == k for m in over) else "below")
+        ET.SubElement(ET.SubElement(d, "direction-type"), "words").text = term
+        at = 0
+        for i, child in enumerate(measures[bi]):
+            if child.tag in ("print", "attributes") or (
+                    child.tag == "barline" and child.get("location") == "left"):
+                at = i + 1
+        measures[bi].insert(at, d)
+        placed += 1
+    if placed:
+        tree.write(result_path, encoding="UTF-8", xml_declaration=True)
+    return placed

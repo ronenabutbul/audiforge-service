@@ -2696,6 +2696,69 @@ def test_score_direction_offsets_use_the_parts_own_divisions():
     assert offsets == [["144"], ["12", None, "8"]], offsets
 
 
+def test_part_name_from_the_file_name_drops_the_engines_short_name():
+    """"Electric Piano" on the first system, "Piano" on the rest: the
+    short name is the engine's guess and goes when the name is set."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "r.musicxml"
+        path.write_text(
+            "<score-partwise><part-list><score-part id='P1'><part-name>Piano</part-name>"
+            "<part-abbreviation>Piano</part-abbreviation></score-part></part-list>"
+            "<part id='P1'><measure number='1'/></part></score-partwise>")
+        pipeline.apply_metadata(path, "A Tribute - Electric Piano")
+        part = ET.parse(path).getroot().find("part-list/score-part")
+        assert part.findtext("part-name") == "Electric Piano"
+        assert part.find("part-abbreviation") is None
+
+
+def test_multirest_marker_survives_the_app_encoding_step():
+    """The bars stay expanded and the first keeps its count, so a notation
+    program draws the one long rest the page prints (Shem Tov bars 1-4)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "r.musicxml"
+        rest = "<note><rest measure='yes'/><duration>4</duration></note>"
+        path.write_text(
+            "<score-partwise><part-list><score-part id='P1'><part-name>x</part-name></score-part>"
+            "</part-list><part id='P1'><measure number='1'><attributes><divisions>1</divisions>"
+            "<measure-style><multiple-rest>2</multiple-rest></measure-style></attributes>"
+            f"{rest}</measure><measure number='2'>{rest}</measure></part></score-partwise>")
+        postprocess.app_compat(path)
+        root = ET.parse(path).getroot()
+        assert root.findtext(".//multiple-rest") == "2"
+        assert len(root.findall("part/measure")) == 2
+
+
+def test_dashed_line_is_found_and_an_ottava_bracket_is_not():
+    """A term's line of dashes is set wide apart; an 8va bracket's dashes
+    stand close together and belong to `cross_staff.find_ottavas`."""
+    import numpy as np
+
+    from app import page_words
+    il = 18
+    ink = np.zeros((200, 900), bool)
+    for k in range(6):                      # wide: 2.7 interlines apart
+        ink[50:53, 100 + k * 57:108 + k * 57] = True
+    for k in range(11):                     # close: half an interline apart
+        ink[150:153, 100 + k * 18:109 + k * 18] = True
+    for k in range(3):                      # too few to be a line
+        ink[100:103, 600 + k * 57:608 + k * 57] = True
+    runs = page_words._dash_runs(ink, il)
+    assert [(a, b, int(y)) for a, b, y in runs] == [(100, 393, 51)], runs
+
+
+def test_same_word_ink_matches_with_its_first_letter_hidden():
+    import numpy as np
+
+    from app import page_words
+    rng = np.random.default_rng(5)
+    word = rng.random((28, 40)) < 0.5
+    other = rng.random((28, 40)) < 0.5
+    cut = word[:, 16:].copy()
+    cut[3, 5] = not cut[3, 5]
+    assert page_words._same_ink(word, cut) >= page_words.SAME_WORD_INK
+    assert page_words._same_ink(other, cut) < page_words.SAME_WORD_INK
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()

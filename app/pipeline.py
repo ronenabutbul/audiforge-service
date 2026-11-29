@@ -597,8 +597,16 @@ def apply_metadata(result_path: Path, piece_title: str) -> None:
     if movement_title is not None:
         root.remove(movement_title)
     if part_name and len(root.findall("part")) == 1:
-        for name in root.findall("part-list/score-part/part-name"):
-            name.text = part_name
+        for score_part in root.findall("part-list/score-part"):
+            name = score_part.find("part-name")
+            if name is not None:
+                name.text = part_name
+            # the engine's short name belongs to the engine's own guess
+            # ("Piano" for "Electric Piano") and is drawn on every system
+            # after the first; a part prints its name once
+            for stale in score_part.findall("part-abbreviation") \
+                    + score_part.findall("part-abbreviation-display"):
+                score_part.remove(stale)
     tree.write(result_path, encoding="UTF-8", xml_declaration=True)
 
 
@@ -723,7 +731,8 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path,
     from app import page_words
     for label, step in (("metronome marks", page_words.place_metronomes),
                         ("boxed bar numbers", page_words.place_boxed_numbers),
-                        ("page words", page_words.tidy_words)):
+                        ("page words", page_words.tidy_words),
+                        ("terms on dashed lines", page_words.place_dashed_terms)):
         steps.note(label, steps.run(label, step, omr, result, hbars, default=0))
     # MuseScore draws a sign that is only a direction as small text; one on
     # the bar's left barline it draws full size
