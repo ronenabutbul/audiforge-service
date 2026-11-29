@@ -2423,6 +2423,52 @@ def test_text_score_counts_what_the_page_prints():
     assert text_score.matches("Danzón no. 2", "Danzon no. 2")
 
 
+def test_export_measures_take_the_number_of_their_stack():
+    """Audiveris writes a multirest stack as one measure with
+    <multiple-rest> and a bare rest measure for each further bar, and
+    leaves a CAUTIONARY stack out. Numbering the export by stack ordinal
+    put every mark after the first multirest bars too late (Bacchanale's
+    letter 76 went to bar 123). Each measure must take its own bar."""
+    from app import fix_hbars
+
+    def system(stacks):
+        return ('<system><part><staff><lines>' + '<line/>' * 5
+                + '</lines></staff></part>' + "".join(
+                    f'<stack left="{i}" right="{i + 1}"'
+                    + (f' special="{sp}"' if sp else '') + '/>'
+                    for i, sp in enumerate(stacks)) + '</system>')
+
+    omr = scratch("omr") / "export-numbers.omr"
+    with zipfile.ZipFile(omr, "w") as z:
+        # system 1: a bar, a 3-bar multirest, a bar, a courtesy signature;
+        # system 2: a 2-bar multirest, a bar.
+        z.writestr("sheet#1/sheet#1.xml", "<sheet><page>"
+                   + system([None, "MULTI_REST", None, "CAUTIONARY"])
+                   + system(["MULTI_REST", None]) + "</page></sheet>")
+    numbers = [1, 2, 5, 6, 6, 8]      # stack_numbers: one per stack
+
+    def bar(rest=None, new_system=False):
+        return ('<measure>' + ('<print new-system="yes"/>' if new_system else '')
+                + (f'<attributes><measure-style><multiple-rest>{rest}'
+                   '</multiple-rest></measure-style></attributes>' if rest else '')
+                + '<note><rest/><duration>4</duration></note></measure>')
+
+    export = scratch("omr") / "export-numbers.musicxml"
+    export.write_text("<score-partwise><part id='P1'>"
+                      + bar() + bar(3) + bar() + bar() + bar()
+                      + bar(2, new_system=True) + bar() + bar()
+                      + "</part></score-partwise>")
+    assert fix_hbars.export_bar_numbers(omr, export, numbers) == [
+        1, 2, 3, 4, 5, 6, 7, 8]
+    # an export bar no stack accounts for is left unnumbered
+    export.write_text("<score-partwise><part id='P1'>"
+                      + bar() + bar(3) + bar() + bar() + bar() + bar()
+                      + bar(2, new_system=True) + bar() + bar()
+                      + "</part></score-partwise>")
+    assert fix_hbars.export_bar_numbers(omr, export, numbers) == [
+        1, 2, 3, 4, 5, None, 6, 7, 8]
+
+
 def test_marks_are_not_placed_by_number_when_the_export_outruns_the_page():
     """The page numbering has one entry per bar on the page. An export with
     more bars than that used to stop the step with an IndexError."""

@@ -686,6 +686,11 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path,
              if omr is not None else [])
     numbers = (steps.run("bar numbering", fix_hbars.stack_numbers, omr, hbars)
                if omr is not None else None)
+    if numbers is not None:
+        # One number per stack; the export has one measure per stack only
+        # until a multirest or a courtesy signature: number its measures.
+        numbers = steps.run("export bar numbering", fix_hbars.export_bar_numbers,
+                            omr, aud, numbers)
     missing = steps.run("missing-bar graft", postprocess.graft_missing_measures,
                         result, aud, default=0)
     steps.note("bars_put_back", missing,

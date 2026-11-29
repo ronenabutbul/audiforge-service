@@ -611,10 +611,10 @@ def graft_numbered(base_path: Path, secondary_path: Path,
     sec_measures = ET.parse(secondary_path).getroot().find("part").findall(
         "measure")
     if sec_numbers is not None and len(sec_numbers) < len(sec_measures):
-        # The page numbering has one entry per bar found on the page. An
-        # export holding more bars than the page (filler bars the engine
-        # pads a split part with) cannot be numbered from it, and a mark
-        # placed by a number that is not its own lands in the wrong bar.
+        # A numbering shorter than the export (one entry per stack, not
+        # mapped onto the measures by `fix_hbars.export_bar_numbers`)
+        # cannot number it, and a mark placed by a number that is not its
+        # own lands in the wrong bar.
         return 0
     grafted = graft_rehearsals_by_number(base_measures, sec_measures,
                                          sec_numbers)
