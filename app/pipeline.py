@@ -639,7 +639,7 @@ class _Steps:
 
 
 def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path,
-                      homr: Path | None = None) -> None:
+                      homr: Path | None = None, base: str = "homr") -> None:
     """Put back what the engines dropped, read from the Audiveris project
     file and the page itself, whichever engine the notes came from:
     multirest counts, missed multirests, bars one engine skipped, rehearsal
@@ -697,8 +697,12 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path,
         # until a multirest or a courtesy signature: number its measures.
         numbers = steps.run("export bar numbering", fix_hbars.export_bar_numbers,
                             omr, aud, numbers)
-    missing = steps.run("missing-bar graft", postprocess.graft_missing_measures,
-                        result, aud, default=0)
+    # Only homr's notes can be missing a bar Audiveris read. A result built
+    # on Audiveris differs from its own export only where a step above took
+    # a bar out on purpose (a misread inside a multirest, a signature strip
+    # written as a bar), and the graft would put exactly those back.
+    missing = (steps.run("missing-bar graft", postprocess.graft_missing_measures,
+                         result, aud, default=0) if base == "homr" else 0)
     steps.note("bars_put_back", missing,
                f"{missing} bar(s) the base engine skipped put back from Audiveris")
     placed = steps.run("numbered graft", postprocess.graft_numbered, result, aud,
@@ -852,7 +856,7 @@ def finish(work: Path, homr: Path | None, audiveris: Path | None, result: Path,
         steps.note("time_symbols", stamped, f"{stamped} time signatures stamped C/cut")
 
     if audiveris is not None:
-        _repair_structure(steps, work, result, audiveris, homr)
+        _repair_structure(steps, work, result, audiveris, homr, choice.base)
     else:
         steps.warn("Audiveris produced no score: homr stands alone, with no "
                    "structure repair (multirest counts, skipped bars, marks "

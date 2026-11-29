@@ -175,9 +175,35 @@ def _bars_by_stack(omr_path: Path, hbars: list[dict]) -> dict[int, int]:
     return out
 
 
-def _shape_matches(systems, lines) -> bool:
+def _stack_measures(sy: dict, line: list) -> list[list] | None:
+    """The export's measures of one line, grouped by the printed stack each
+    came from (none for a CAUTIONARY stack). A multirest is one stack on
+    the page and as many measures as its count in the export, which writes
+    it out bar by bar. None when the line does not fit its system."""
+    groups, i = [], 0
+    for *_, special in sy["stacks"]:
+        if special == "CAUTIONARY":
+            groups.append([])
+            continue
+        if i >= len(line):
+            return None
+        count = 1
+        if special == "MULTI_REST":
+            text = line[i].findtext(".//multiple-rest") or ""
+            count = max(int(text), 1) if text.isdigit() else 1
+        groups.append(line[i:i + count])
+        i += count
+    return groups if i == len(line) else None
+
+
+def _shape_matches(systems, lines, written_out: bool = False) -> bool:
+    """One measure per printed stack, line by line. `written_out` also
+    takes a multirest the export wrote out bar by bar."""
     if len(systems) != len(lines):
         return False
+    if written_out:
+        return all(_stack_measures(sy, line) is not None
+                   for sy, line in zip(systems, lines))
     return all(len(line) == sum(1 for *_, sp in sy["stacks"] if sp != "CAUTIONARY")
                for sy, line in zip(systems, lines))
 
@@ -206,15 +232,16 @@ def fit_system_ends(part, systems: list[dict], bars: dict[int, int],
     `bars` the printed bars per stack ordinal (page map)."""
     measures = part.findall("measure")
     lines = _lines(measures)
-    if not _shape_matches(systems, lines):
+    if not _shape_matches(systems, lines, written_out=True):
         return 0, 0
     staves = _staves(part)
     inserted = removed = 0
     ordinal = 0
     for sy, line in zip(systems, lines):
-        exported = iter(line)
+        exported = iter(_stack_measures(sy, line))
         last = None
         for left, right, special in sy["stacks"]:
+            group = next(exported)
             printed = bars.get(ordinal, 0)
             ordinal += 1
             if special == "CAUTIONARY":
@@ -226,13 +253,17 @@ def fit_system_ends(part, systems: list[dict], bars: dict[int, int],
                     last = filler
                     inserted += 1
                 continue
-            measure = next(exported)
+            measure = group[0]
             narrow = right - left < SIGNATURE_STACK_MAX_IL * sy["interline"]
-            if printed == 0 and narrow and measure is line[-1] and len(line) > 1:
+            if printed == 0 and narrow and len(line) > 1 and (
+                    measure is line[-1] or measure.find("note") is None):
+                # at the line's end a courtesy signature; inside the line a
+                # time or key change cut off as a strip of its own, which
+                # the export wrote as a bar with nothing in it
                 _drop_measure(part, measure)
                 removed += 1
                 continue
-            last = measure
+            last = group[-1]
     if inserted or removed:
         _renumber(part)
     return inserted, removed

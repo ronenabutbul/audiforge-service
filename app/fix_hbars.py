@@ -879,6 +879,7 @@ def stack_numbers(omr_path: Path, hbars: list[dict]) -> list[int]:
     # placed by number with them.
     medians = _row_median_widths(omr_path)
     courtesy = courtesy_stacks(omr_path)
+    headers = _header_stops(omr_path)
     counts = {}
     for (_, pixels, top, bottom, il, x0, x1, ordinal,
          _sx0) in _iter_stacks(omr_path):
@@ -887,9 +888,16 @@ def stack_numbers(omr_path: Path, hbars: list[dict]) -> list[int]:
             # signature, not a bar.
             counts[ordinal] = 0
             continue
-        counts[ordinal] = 1 + len(_merged_bar_xs(
+        inner = _merged_bar_xs(
             pixels, top, bottom, x0, x1, il, medians.get(ordinal, 0),
-            head=x0 == _sx0))
+            head=x0 == _sx0)
+        stop = headers.get(ordinal)
+        if stop is not None:
+            # A stroke inside the system's header, or right after it, is
+            # the edge of a stacked time signature or a repeat sign: the
+            # same rule structure_marks.page_measure_map counts bars by.
+            inner = [x for x in inner if x - stop > HEADER_STROKE_IL * il]
+        counts[ordinal] = 1 + len(inner)
     for h in hbars:
         counts[h["stack"]] = h["count"] + h.get("extra_bars", 0)
     absorbed = {h["stack"] + k for h in hbars
@@ -901,6 +909,34 @@ def stack_numbers(omr_path: Path, hbars: list[dict]) -> list[int]:
             continue  # second half of a split printed bar — no advance
         n += counts.get(s, 1)
     return numbers
+
+
+# structure_marks.HEADER_REPEAT_IL: how far past the end of Audiveris's
+# <header> a stroke still belongs to the header.
+HEADER_STROKE_IL = 4.0
+
+
+def _header_stops(omr_path: Path) -> dict[int, float]:
+    """Where the header (clef, key, time signature) of each system ends,
+    by the ordinal of the system's first stack."""
+    out, ordinal = {}, 0
+    with zipfile.ZipFile(omr_path) as z:
+        sheets = sorted(
+            {n.split("/")[0] for n in z.namelist() if n.startswith("sheet#")},
+            key=lambda s: int(s.split("#")[1]))
+        for sheet in sheets:
+            root = ET.fromstring(z.read(f"{sheet}/{sheet}.xml")
+                                 .decode("utf-8", "replace"))
+            for system in root.iter("system"):
+                staff = system.find(".//staff")
+                if staff is None or len(staff.findall("lines/line")) < 5:
+                    continue
+                stops = [float(h.get("stop")) for h in system.iter("header")
+                         if h.get("stop")]
+                if stops:
+                    out[ordinal] = max(stops)
+                ordinal += len(system.findall("stack"))
+    return out
 
 
 def _system_stacks(omr_path: Path) -> list[list[tuple[int, str | None]]]:
@@ -995,16 +1031,29 @@ def _rest_only(measure) -> bool:
         and n.find("unpitched") is None for n in notes)
 
 
+def _silent(measure) -> bool:
+    """A bar of silence: rests only, or the bar the engine itself marked as
+    a multirest and gave its unprinted whole-bar rest. A note beside that
+    mark is ink misread (the clef change printed at the rest's end read as
+    a head), and it must not split the run of silence the rest sits in."""
+    if _rest_only(measure):
+        return True
+    if measure.find(".//multiple-rest") is None:
+        return False
+    return any(n.get("print-object") == "no" and n.find("rest") is not None
+               for n in measure.findall("note"))
+
+
 def _rest_spans(measures) -> list[list[int]]:
     """[start index, count the XML claims, run length] for every maximal
     run of rest-only measures."""
     spans, i = [], 0
     while i < len(measures):
-        if not _rest_only(measures[i]):
+        if not _silent(measures[i]):
             i += 1
             continue
         j = i + 1
-        while j < len(measures) and _rest_only(measures[j]):
+        while j < len(measures) and _silent(measures[j]):
             j += 1
         mr = measures[i].find(".//multiple-rest")
         marked = (int(mr.text) if mr is not None
@@ -1064,6 +1113,51 @@ def _mark_multirest(measure, count: int) -> None:
         measure.insert(0, attrs)
     style = ET.SubElement(attrs, "measure-style")
     ET.SubElement(style, "multiple-rest").text = str(count)
+
+
+def _breaks_out_of_multirests(measures) -> None:
+    """A line cannot break inside a rest drawn as one bar, and no barline
+    stands inside it: a break the export left on one of its bars belongs
+    to the bar after the rest, a closing barline to its last bar."""
+    for i, measure in enumerate(measures):
+        text = measure.findtext(".//multiple-rest") or ""
+        if not text.isdigit() or int(text) < 2:
+            continue
+        end = i + int(text)
+        if any(m.find(".//multiple-rest") is not None or not _silent(m)
+               for m in measures[i + 1:end]):
+            continue  # not one clean rest; leave its layout alone
+        after = measures[end] if end < len(measures) else None
+        for inner in measures[i + 1:end]:
+            for brk in inner.findall("print"):
+                inner.remove(brk)
+                if after is not None and after.find("print") is None:
+                    after.insert(0, brk)
+        # The barline that closes the rest (a double bar before a key
+        # change) was written on the bar the export marked; the bars put
+        # in to fill the count went after it. It closes the last bar.
+        if end > len(measures):
+            continue
+        last = measures[end - 1]
+        for inner in measures[i:end - 1]:
+            for barline in inner.findall("barline"):
+                if barline.get("location", "right") != "right":
+                    continue
+                inner.remove(barline)
+                if not any(b.get("location", "right") == "right"
+                           for b in last.findall("barline")):
+                    last.append(barline)
+
+
+def _unmark_multirest(measure) -> None:
+    for attrs in measure.findall("attributes"):
+        for style in attrs.findall("measure-style"):
+            for mr in style.findall("multiple-rest"):
+                style.remove(mr)
+            if not len(style):
+                attrs.remove(style)
+        if not len(attrs):
+            measure.remove(attrs)
 
 
 # How far a printed bar number may sit from the XML measure it names before
@@ -1190,6 +1284,11 @@ def reconcile(result_path: Path, hbars: list[dict],
             used.add(start)
             assigned[start] = count
             _mark_multirest(measures[start], count)
+            # One rest, one mark: a mark on a bar inside this rest is what
+            # the export made of it before its count was known (a "5" read
+            # as a 1 and then a 2).
+            for inner in measures[start + 1:start + count]:
+                _unmark_multirest(inner)
             # The export held the rest compressed (its marker counts fewer
             # bars) and the silent bars the page prints right after it (a
             # bar with "rit.", a fermata over a rest) follow the marker in
@@ -1250,6 +1349,7 @@ def reconcile(result_path: Path, hbars: list[dict],
         logger.info("%d bar(s) of silence the page does not print taken out "
                     "after misread multirest counts", trimmed)
     if updated or inserted or padded or trimmed:
+        _breaks_out_of_multirests(part.findall("measure"))
         for number, m in enumerate(part.findall("measure"), start=1):
             m.set("number", str(number))
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
