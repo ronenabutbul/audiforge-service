@@ -44,7 +44,7 @@ All from `local_bench/`.
 
 | What | Command | Time |
 |---|---|---|
-| Unit tests (114 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
+| Unit tests (118 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
 | Replay, server path against bench path | `.venv-homr/bin/python ../tests/replay.py --out <dir> [--pieces "<name>"]` | 25 min for 27 pieces |
 | Re-finish one part from cached engine output | `.venv-homr/bin/python refinish.py "<piece>" <out dir>` | 1-4 min |
 | Conductor score from cached engine output | `.venv-homr/bin/python partitura.py "results/convert/<piece>" <out.musicxml>` | 150 s for Abba |
@@ -118,15 +118,28 @@ Piano, Shem Tov:
 - Pages 1-3 and 5-7 not checked bar by bar.
 
 Danzon:
-- The result holds bars the page does not print: numbering runs 17 ahead
-  by page 3 and 38 ahead by page 9, with a 3-bar and an 8-bar multirest
-  (ours 122, 347) where the page has none. Older than this session; the
-  kept multirest marker only makes it visible.
+- Extra bars FIXED (third session, 2026-11-29): 400 bars became 361 and
+  all 58 systems start on their printed number. Four causes: a clef change
+  read as a note inside the 14-bar rest (the rest was then put in twice),
+  the missing-bar graft putting back bars taken out on purpose, 4/4 strips
+  the export wrote as empty bars, and the edge of a stacked 6/8 in a
+  system header counted as a barline. Render:
+  `~/Downloads/converted/danzon-piano-bar-count/`.
+- Still wrong there: bars 20 and 280 show a second 4/4 and a "1" over a
+  plain whole rest; bars 278-279 should be 9/8 then 3/4 (we print 3/4 one
+  bar late and no 9/8); "Poco piu mosso" reads "Poco mosso J :"; ottava
+  lines are not drawn; slurs run too long on pages 2 and 8.
 - Voice timing changed 10 bars (113, 115, 117, 167, 171, 175, 340, 344,
   365, 376); 113, 115, 117, 340, 344 looked at, the rest not.
 - "dedicado a..." and "transcribed by..." not written; bar 355 unconfirmed.
 
 Abba conductor:
+- Song names and tempos inside the medley FIXED (third session): “Mamma
+  Mia” + q=136 at 55, q=96 at 101, “Fernando” at 103, “The winner takes
+  it all” + q=120 at 142. A line in quotes is a song name
+  (`partitura.song_name`); it and a tempo go to the first system below
+  them. At 55 the name and tempo are drawn on one line and crowd the box.
+  Render: `~/Downloads/converted/abba-conductor-song-names/`.
 - "Shaker (Maracas ad lib.)" not read (smudged print). Short or long cues
   missed: "W.W.", "T.T.", "+Crn./Trp.", "Susp. Cymb. (soft mallets)", one
   long line on sheet 14.
@@ -164,7 +177,7 @@ Questions waiting for Ronen:
 
 ## Suggested order
 
-1. Danzon's extra bars (find which step invents them).
+1. Danzon's time signatures at 20, 278-280 and the stray "1" rests.
 2. Shem Tov page 4 misreads, starting with the lost clef change (115-116).
 3. Counts over repeat-bar signs; copyright footers.
 4. A device check of the multirest marker and credits in the app.

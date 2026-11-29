@@ -2087,12 +2087,22 @@ def read_tempos(omr: Path, systems: list[System]) -> list[tuple[int, float, floa
         print(f"  tempo OCR skipped: {exc}", flush=True)
     for system in systems:
         inters = system.element.find("sig/inters")
-        for w in inters.iter("word") if inters is not None else []:
-            m = re.search(r"=\s*(\d{2,3})\b", w.get("value") or "")
-            b = w.find("bounds")
-            if not m or b is None or not 40 <= int(m.group(1)) <= 240:
-                continue
+        words = [(w.get("value") or "", w.find("bounds"))
+                 for w in (inters.iter("word") if inters is not None else [])]
+        words = [(v, b) for v, b in words if b is not None]
+        for value, b in words:
             x, y = float(b.get("x")), float(b.get("y")) + float(b.get("h")) / 2
+            if value.strip().endswith("="):
+                # "=" and "136" read as two words: the number is the word
+                # standing right after the sign, at its height
+                right = x + float(b.get("w"))
+                after = [v for v, nb in words
+                         if 0 <= float(nb.get("x")) - right <= 2.5 * system.il
+                         and abs(float(nb.get("y")) + float(nb.get("h")) / 2 - y) <= system.il]
+                value = value + " " + (after[0] if after else "")
+            m = re.search(r"=\s*(\d{2,3})\b", value)
+            if not m or not 40 <= int(m.group(1)) <= 240:
+                continue
             sheet = _sheet_index(system.name)
             if not any(f[0] == sheet and abs(f[1] - x) < 300 and abs(f[2] - y) < 80 for f in found):
                 found.append((sheet, x, y, int(m.group(1))))
@@ -2783,6 +2793,34 @@ def _cue_words(text: str) -> bool:
     return bool(words) and all(w in CUE_WORDS or w.isdigit() for w in words)
 
 
+_QUOTES = "‘’“”\"'`„«»"
+
+
+def song_name(text: str | None) -> str | None:
+    """The name of a song printed over the bar it starts at, in a medley:
+    a line that opens and closes with a quote mark (“Mamma Mia”). Written
+    the way the page has it, with plain double quotes."""
+    text = " ".join((text or "").split())
+    if len(text) < 5 or text[0] not in _QUOTES or text[-1] not in _QUOTES:
+        return None
+    inner = text.strip(_QUOTES + " ")
+    if sum(c.isalpha() for c in inner) < 3 or not re.fullmatch(r"[A-Za-z0-9 ,.'’!?&-]+", inner):
+        return None
+    if not any(len(w) >= 3 and re.search(r"[aeiouy]", w, re.I) for w in re.findall(r"[A-Za-z]+", inner)):
+        return None
+    return f"“{inner}”"
+
+
+def system_under(systems: list, sheet: int, y: float):
+    """The system a line printed over the music belongs to: the one whose
+    top staff is the first below it. A song name and its tempo stand in
+    the gap between two systems, nearer the drum staff above than the
+    band staff they are printed for."""
+    below = [s for s in systems if _sheet_index(s.name) == sheet
+             and s.staves[0].top(s.staves[0].left) > y]
+    return min(below, key=lambda s: s.staves[0].top(s.staves[0].left)) if below else None
+
+
 def _label_text(text: str | None) -> str | None:
     """A cue as it is written, or None for a read that is not one: it
     needs three letters, only the characters a cue prints, and no tempo
@@ -2813,13 +2851,15 @@ def _label_text(text: str | None) -> str | None:
     return text
 
 
-def ink_labels(systems: list[System], pages: dict) -> list[tuple[int, float, float, str]]:
+def ink_labels(systems: list[System], pages: dict,
+               names: list | None = None) -> list[tuple[int, float, float, str]]:
     """(sheet ordinal, x, y, text) of the words printed inside the systems:
     player and instrument cues ("W.W./Crn./Trp.", "Hrns/Bar./Trb.",
     "Drumset", "Shaker (Maracas ad lib.)") that Audiveris reads seldom.
     Each line found in the ink (`_label_rows`) is read on its own, many
     times, by the header reader (`fix_titles._read_line`); a line whose
-    reads do not agree is not written."""
+    reads do not agree is not written. A line in quotes is a song's name,
+    not a cue: it is added to `names` as (sheet ordinal, x, y, text)."""
     from concurrent.futures import ThreadPoolExecutor
 
     from PIL import Image
@@ -2858,6 +2898,9 @@ def ink_labels(systems: list[System], pages: dict) -> list[tuple[int, float, flo
         reads = list(pool.map(read, jobs))
     out = []
     for (name, _page, (x0, y0, x1, y1)), text in zip(jobs, reads):
+        title = song_name(text)
+        if title and names is not None:
+            names.append((_sheet_index(name), float(x0), (y0 + y1) / 2, title))
         text = _label_text(text)
         if text:
             out.append((_sheet_index(name), float(x0), (y0 + y1) / 2, text, (x0, y0, x1, y1)))
@@ -3250,10 +3293,11 @@ def convert(work: Path, out: Path) -> dict:
 
     placed = {"tempo": 0, "rehearsal": 0, "dynamics": 0, "wedges": 0, "words": 0}
     for sheet, x, y, bpm in read_tempos(omr, systems):
-        hit = locator.measure_at(sheet, x, y)
-        if hit is None:
+        system = system_under(systems, sheet, y) or locator.system_at(sheet, y)
+        k = locator.bar_at(system, x, y) if system is not None else None
+        if k is None:
             continue
-        i, system, _k = hit
+        i = locator.first[id(system)] + k
         dtype = _direction(first[i], "above", None, Fraction(0))
         metro = ET.SubElement(dtype, "metronome")
         ET.SubElement(metro, "beat-unit").text = "quarter"
@@ -3297,11 +3341,28 @@ def convert(work: Path, out: Path) -> dict:
             if b is not None and re.fullmatch(r"(sim(ile)?|ad lib|a tempo|div|unis)\.?", value, re.I):
                 texts.append((_sheet_index(name), float(b.get("x")),
                               float(b.get("y")) + float(b.get("h")) / 2, value))
+    names: list[tuple[int, float, float, str]] = []
     try:
-        labels = ink_labels(systems, pages)
+        labels = ink_labels(systems, pages, names)
     except Exception as exc:
         print(f"  cues from the ink skipped: {exc}", flush=True)
         labels = []
+    # Audiveris' reads of the same names, where the ink reader has none
+    for sheet, x, y, text in texts:
+        title = song_name(text)
+        if title and not any(n[0] == sheet and abs(n[2] - y) < 60 for n in names):
+            names.append((sheet, x, y, title))
+    texts = [t for t in texts if not song_name(t[3])]
+    placed["names"] = 0
+    for sheet, x, y, title in names:
+        system = system_under(systems, sheet, y)
+        k = locator.bar_at(system, x, y) if system is not None else None
+        if k is None:
+            continue
+        i = locator.first[id(system)] + k
+        dtype = _direction(first[i], "above", 1 if len(parts[0].slots) > 1 else None, Fraction(0))
+        ET.SubElement(dtype, "words", {"font-weight": "bold", "font-size": "14"}).text = title
+        placed["names"] += 1
     texts = engine_texts_left(texts, labels, float(np.median([s.il for s in systems])))
     try:
         found, kinds = ink_dynamics(systems, pages)

@@ -2791,6 +2791,37 @@ def test_a_cue_names_the_staff_it_stands_over_within_a_part():
     assert pick(400) == 1
 
 
+def test_song_name_in_a_medley_is_read_and_goes_to_the_system_below():
+    """Abba Gold conductor: “Mamma Mia” and its tempo are printed in the
+    gap over the last system of the page, nearer the drum staff of the
+    system above. They were given to that system (bar 52 for 55) and to
+    the horn staff; the tempo, read as the two words "=" and "136", was
+    not written at all. A line in quotes is a song's name; it and the
+    tempo belong to the first system below them."""
+    p = _partitura()
+    assert p.song_name("“Mamma Mia”") == "“Mamma Mia”"
+    assert p.song_name("\"Fernando\"") == "“Fernando”"
+    assert p.song_name("“The winner takes it all”") == "“The winner takes it all”"
+    assert p.song_name("W.W./Flug./Xylo.") is None
+    assert p.song_name("“") is None
+    assert p.song_name("“ = 136”") is None
+
+    def system(top, words=()):
+        el = ET.Element("system")
+        inters = ET.SubElement(ET.SubElement(el, "sig"), "inters")
+        for value, x, y, w in words:
+            word = ET.SubElement(inters, "word", value=value)
+            ET.SubElement(word, "bounds", x=str(x), y=str(y), w=str(w), h="30")
+        return p.System(0, "sheet#7", 0, [_five_lines(top)], el, il=20.0)
+
+    upper = system(1900)
+    lower = system(2740, [("=", 378, 2692, 25), ("136", 418, 2677, 69)])
+    assert p.system_under([upper, lower], 6, 2628) is lower
+    assert p.system_under([upper, lower], 6, 3000) is None
+    marks = p.read_tempos(Path("no-such-file.omr"), [upper, lower])
+    assert [(m[0], m[3]) for m in marks] == [(6, 136)], marks
+
+
 def test_cue_text_keeps_cues_and_drops_what_is_not_one():
     p = _partitura()
     assert p._label_text("W.W./Crn./Trp. \u2014") == "W.W./Crn./Trp."
@@ -3050,6 +3081,86 @@ def test_voice_placed_against_the_print_is_moved_to_its_beat():
     path = write("retime-right.musicxml", score([head + right]))
     before = path.read_text()
     assert voice_timing.retime_voices(path) == 0 and path.read_text() == before
+
+
+def test_multirest_with_a_misread_head_is_not_put_in_twice():
+    """Danzon page 1: a rest of 11 and then a rest of 14, and Audiveris
+    read the clef change printed at the end of the 14 as a note in its
+    marked bar. That note split the run of silence, the 14 found no rest
+    at its number and was put in a second time: 14 bars the page does not
+    print. The marked bar with the engine's own unprinted whole-bar rest
+    is silence; the misread head goes. The double bar that closes the 11
+    ends its last bar, and no mark or line break stays inside a rest."""
+    from app import fix_hbars
+
+    hidden = '<note print-object="no"><rest measure="yes"/><duration>16</duration></note>'
+    double = '<barline location="right"><bar-style>light-light</bar-style></barline>'
+    path = write("multirest_misread_head.musicxml", score([
+        homr_attributes(4, 4, 4) + note(16),
+        _marked(11, _rest_bar()) + double, *[_rest_bar()] * 4,
+        _marked(1, _rest_bar()), '<print new-system="yes"/>' + _rest_bar(),
+        *[_rest_bar()] * 4,
+        _marked(14, note(8) + hidden), *[_rest_bar()] * 13, note(16)]))
+    quiet(fix_hbars.reconcile, path,
+          [{"stack": 1, "count": 11, "read": True}, {"stack": 2, "count": 14, "read": True}],
+          [1, 2, 13, 27])
+    bars = _bars(path)
+    assert len(bars) == 27, len(bars)
+    assert _marks(path) == [(1, 11), (12, 14)]
+    assert bars[12].find("note/pitch") is None
+    assert [i for i, m in enumerate(bars) if m.find("barline") is not None] == [11]
+    assert [i for i, m in enumerate(bars) if m.find("print") is not None] == [12]
+
+
+def test_signature_strip_inside_a_line_is_no_bar():
+    """Danzon: a 6/8 bar and then 4/4, and Audiveris cut the 4/4 off as a
+    narrow stack of its own, which the export wrote as a measure with
+    nothing in it. The page map counts no bar there. The line also holds a
+    rest of 3 the export wrote out as three measures for its one stack:
+    that is the export's shape, not a line that does not fit."""
+    from app import grand_staff
+
+    strip = ("<attributes><time><beats>4</beats><beat-type>4</beat-type></time>"
+             "</attributes>")
+    part_xml = score([
+        _grand_attributes() + _grand_bar(4), strip, _grand_bar(4),
+        _marked(3, _grand_bar(4, None)), _grand_bar(4, None), _grand_bar(4, None),
+        _grand_bar(4, new_system=True), _grand_bar(4)])
+    systems = [
+        _system([(0, 400, None), (400, 450, None), (450, 800, None),
+                 (800, 1200, "MULTI_REST")]),
+        _system([(0, 600, None), (600, 1200, None)]),
+    ]
+    printed = {0: 1, 2: 1, 3: 1, 4: 1, 5: 1}
+    part = ET.fromstring(part_xml).find("part")
+    assert grand_staff.fit_system_ends(part, systems, printed) == (0, 1)
+    measures = part.findall("measure")
+    assert len(measures) == 7
+    assert all(m.find("note") is not None for m in measures)
+    assert measures[1].find("attributes/time") is not None, "the 4/4 moves to its bar"
+
+
+def test_time_signature_edge_in_the_header_is_no_barline():
+    """Danzon bar 245: the system opens with a stacked 6 over 8 whose right
+    edge is ink from the top staff line to the bottom one, standing right
+    where Audiveris ends the header. It was counted as a barline and every
+    number after it ran one high. The numbers at the start of every system
+    must be the ones printed there."""
+    from app import fix_hbars, grand_staff
+
+    omr = next((replay.RESULTS / "convert" / "Danzón Nº 2 - Piano").glob("*.omr"))
+    hbars = quiet(fix_hbars.detect_hbars, omr)
+    numbers = fix_hbars.stack_numbers(omr, hbars)
+    starts, ordinal = [], 0
+    for system in grand_staff.page_systems(omr):
+        starts.append(numbers[ordinal])
+        ordinal += len(system["stacks"])
+    printed = [1, 6, 11, 16, 21, 48, 52, 57, 62, 72, 78, 84, 89, 93, 98, 103, 107,
+               112, 118, 126, 132, 138, 144, 149, 155, 161, 168, 173, 178, 184,
+               190, 195, 201, 206, 211, 216, 221, 227, 233, 239, 245, 250, 256,
+               277, 282, 288, 293, 298, 302, 308, 313, 318, 323, 328, 333, 339,
+               344, 357]
+    assert starts == printed, starts
 
 
 def main() -> int:
