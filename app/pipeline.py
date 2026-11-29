@@ -799,6 +799,10 @@ def finish(work: Path, homr: Path | None, audiveris: Path | None, result: Path,
         steps.run("empty bars from project", cross_staff.write_empty_bars_from_project,
                   result, omr, default=0)
         steps.run("ledger-line dots", cross_staff.drop_ledger_dots, result, omr, default=0)
+        from app import ledger_heads
+        steps.note("ledger_heads", steps.run("heads on ledger lines",
+                                             ledger_heads.fix_ledger_heads, result, omr,
+                                             default=0))
         steps.run("8va brackets", cross_staff.place_ottavas, result, omr, default=0)
         steps.run("misread clefs", cross_staff.drop_misread_baritone_clefs, result, default=0)
         steps.run("empty staves from homr", cross_staff.fill_empty_staves_from_homr,

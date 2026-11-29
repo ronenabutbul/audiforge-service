@@ -1320,6 +1320,140 @@ def test_slash_bars_fill_only_an_empty_staff_with_one_slash_per_beat():
     assert staff1(ms[3])[0].find("rest") is not None
 
 
+def test_a_rhythm_slash_takes_its_length_from_its_stem_and_flag():
+    """A stemmed slash with a bare stem is a quarter; one flag on the
+    stem makes it an eighth. Staff lines the column beside the stem
+    crosses are not flags."""
+    from app import rhythm_slashes
+    from app.chord_names import System
+    il, top = 18, 300
+    ink, el = _staff_system(il=il, top=top)
+    for x in (150, 400):
+        _draw_slash(ink, x, top, il, stem=True)
+    tip = top + 6 * il
+    for k in range(int(1.3 * il)):      # a flag up and right from the stem's tip
+        y = tip - k
+        ink[y - 2:y + 2, 400 + int(k * 0.8):400 + int(k * 0.8) + 4] = True
+    s = System(ink, el, 0.0)
+    found = rhythm_slashes.read_slashes(s, [])
+    assert len(found) == 2, found
+    lengths = []
+    for f in found:
+        stem = rhythm_slashes._stem(s, f)
+        assert stem is not None and stem[0] == "down", stem
+        f["stem"], f["stem_x"], f["tip"] = stem
+        f["flags"] = rhythm_slashes._flags(s, *stem, f)
+        lengths.append(rhythm_slashes._length(f))
+    from fractions import Fraction
+    assert lengths == [Fraction(1), Fraction(1, 2)], lengths
+
+
+def _rhythm_bar() -> ET.Element:
+    """Shem Tov bar 58 as Audiveris left it: staff 1 only the rests, the
+    slash heads missing; staff 2 over two voices (divisions 4, 4/4)."""
+    def rest(d, v, st, x):
+        return (f'<note default-x="{x}"><rest/><duration>{d}</duration><voice>{v}</voice>'
+                f'<staff>{st}</staff></note>')
+
+    def g2(d, x):
+        return (f'<note default-x="{x}"><pitch><step>G</step><octave>2</octave></pitch>'
+                f'<duration>{d}</duration><voice>5</voice><staff>2</staff></note>')
+    return ET.fromstring(
+        '<measure number="58"><forward><duration>4</duration><voice>1</voice><staff>1</staff></forward>'
+        '<harmony><root><root-step>G</root-step></root><kind>minor-seventh</kind></harmony>'
+        + rest(4, 1, 1, 86) + rest(2, 1, 1, 127) + rest(4, 1, 1, 189) + backup(14)
+        + g2(4, 43) + rest(4, 5, 2, 86) + rest(2, 5, 2, 127) + g2(2, 159) + backup(12)
+        + '<forward><duration>10</duration><voice>6</voice><staff>2</staff></forward>'
+        + rest(4, 6, 2, 189) + '</measure>')
+
+
+def test_rhythm_slashes_fill_the_rests_holes_only_when_the_bar_adds_up():
+    """Bar 58 of Shem Tov: slash quarter, quarter rest, eighth rest, slash
+    eighth, quarter rest. The slashes go in between the rests by x as one
+    voice; one slash missing from the page reading leaves the bar short,
+    and then nothing is written."""
+    from fractions import Fraction
+    from app import rhythm_slashes
+    m = _rhythm_bar()
+    groups = rhythm_slashes._groups(m, "1")
+    rests = [(1240.0, Fraction(1)), (1319.0, Fraction(1, 2)), (1430.0, Fraction(1))]
+    slashes = [{"x": 1166.0, "stem": "down", "length": Fraction(1)},
+               {"x": 1373.0, "stem": "down", "length": Fraction(1, 2)}]
+    items = rhythm_slashes._rhythm(18.0, rests, slashes, groups, 4, Fraction(4))
+    assert items is not None
+    kinds = ["slash" if isinstance(it, dict) else "rest" for _x, it in items]
+    assert kinds == ["slash", "rest", "rest", "slash", "rest"], kinds
+    assert rhythm_slashes._rhythm(18.0, rests, slashes[:1], groups, 4, Fraction(4)) is None
+    # a plain beat slash among them is not rhythm notation
+    plain = [dict(slashes[0], stem=None), slashes[1]]
+    assert rhythm_slashes._rhythm(18.0, rests, plain, groups, 4, Fraction(4)) is None
+    # rests the score holds that are not the page's rests: left alone
+    assert rhythm_slashes._rhythm(18.0, rests[:2], slashes, groups, 4, Fraction(4)) is None
+
+
+def test_rhythm_bar_staves_become_one_voice_each_and_keep_their_marks():
+    """After the slashes are written, staff 1 is one voice of five that
+    lays end to end to the bar, the chord name keeps its time in the
+    bar, and staff 2's notes and rests (scattered over voices 5
+    and 6) become one voice in x order, because they add up to the bar."""
+    from fractions import Fraction
+    from app import rhythm_slashes
+    m = _rhythm_bar()
+    rests = rhythm_slashes._groups(m, "1")
+    note = rhythm_slashes._slash_note
+    seq = [[note("B", -1, 4, Fraction(1), 4, "1", "down", 42)], rests[0], rests[1],
+           [note("B", -1, 4, Fraction(1, 2), 4, "1", "down", 157)], rests[2]]
+    rhythm_slashes._rebuild(m, "1", seq, "1")
+    other = rhythm_slashes._one_voice(m, "2", 16)
+    assert other is not None
+    rhythm_slashes._rebuild(m, "2", other, "5")
+    tags = [el.tag for el in m]
+    # the chord name stood after a forward of one beat: it keeps that time
+    assert tags[:3] == ["note", "harmony", "note"] and "forward" not in tags, tags
+    s1 = [n for n in m.findall("note") if n.findtext("staff") == "1"]
+    s2 = [n for n in m.findall("note") if n.findtext("staff") == "2"]
+    assert [n.findtext("notehead") for n in s1] == ["slash", None, None, "slash", None]
+    assert [n.findtext("type") for n in s1 if n.findtext("notehead")] == ["quarter", "eighth"]
+    assert sum(int(n.findtext("duration")) for n in s1) == 16
+    assert {n.findtext("voice") for n in s2} == {"5"}
+    assert [n.get("default-x") for n in s2] == ["43", "86", "127", "159", "189"]
+    assert m.find("backup").findtext("duration") == "16"
+    # staff 2 that does not add up stays as it was
+    short = _rhythm_bar()
+    short.remove(short.findall("note")[-1])
+    assert rhythm_slashes._one_voice(short, "2", 16) is None
+
+
+def test_a_head_on_a_ledger_line_is_told_from_one_in_the_space_beside_it():
+    """The low head of an octave drawn ON the second ledger line under the
+    bass staff: its ink is centred on that line and the line shows past
+    the head on both sides. A head in the space between two ledgers is
+    centred on no line, and a line no longer than the head is no ledger."""
+    import numpy as np
+    from app import ledger_heads
+    il = 18
+    ink = np.zeros((300, 300), bool)
+    for y in (100, 136):                          # two ledger lines, 2 il apart
+        ink[y - 1:y + 2, 90:131] = True
+    on = (99, 127, 22, 20)                         # head centred on y = 136
+    yy, xx = np.ogrid[:300, :300]
+    ink |= ((xx - 110) / 11.0) ** 2 + ((yy - 136) / 9.0) ** 2 <= 1
+    rows = ledger_heads._head_rows(ink, on, il)
+    assert rows is not None and abs((rows[0] + rows[1]) / 2 - 136) <= 0.2 * il, rows
+    assert ledger_heads._ledger_at(ink, on, 136, il, 2)
+    assert not ledger_heads._ledger_at(ink, on, 118, il, 2)
+    space = np.zeros((300, 300), bool)
+    for y in (100, 136):
+        space[y - 1:y + 2, 90:131] = True
+    space |= ((xx - 110) / 11.0) ** 2 + ((yy - 118) / 9.0) ** 2 <= 1
+    rows = ledger_heads._head_rows(space, (99, 109, 22, 20), il)
+    assert rows is not None and abs((rows[0] + rows[1]) / 2 - 136) > 0.2 * il, rows
+    bare = np.zeros((300, 300), bool)
+    bare[135:138, 99:121] = True                  # a line only as wide as the head
+    bare |= ((xx - 110) / 11.0) ** 2 + ((yy - 136) / 9.0) ** 2 <= 1
+    assert not ledger_heads._ledger_at(bare, on, 136, il, 2)
+
+
 def test_capital_height_is_the_height_names_start_with():
     """In a jazz font the small raised figures and the lower-case letters
     outnumber the capitals ("Amaj9": one capital, four small letters).
