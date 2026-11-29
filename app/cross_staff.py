@@ -940,21 +940,27 @@ def _holes(mask) -> int:
     return 0 if hierarchy is None else sum(1 for h in hierarchy[0] if h[3] != -1)
 
 
-def find_ottavas(ink, ps: _ProjectSystem) -> list[tuple[float, float]]:
+def find_ottavas(ink, ps: _ProjectSystem, below: bool = False) -> list[tuple[float, float]]:
     """(left, right) page x of every complete 8va bracket over the system's
     top staff: a figure 8 (two closed loops, 1.2 to 3 interlines tall) at
     the left of a dashed line, the line closed at its right end by a short
     downward hook. A bracket that runs on past the system's end (no hook)
     or has no 8 is not taken: where it ends, or that it is an 8va and not
-    an 8vb or a 15ma, is then not on the ink."""
+    an 8vb or a 15ma, is then not on the ink.
+
+    With `below`, the 8vb brackets under the bottom staff: the same shape
+    with the hook turned up."""
     import cv2
     import numpy as np
     if not ps.staff_tops or not ps.stacks:
         return []
     il = ps.il
     top = ps.staff_tops[0]
-    left, right = int(ps.stacks[0][0] - 4 * il), int(ps.stacks[-1][1])
+    left, right = int(ps.stacks[0][0] - 4 * il), int(ps.stacks[-1][1] + 2 * il)
     y0, y1 = max(0, int(top - 7 * il)), int(top - 1 * il)
+    if below:
+        bottom = ps.staff_tops[-1] + 4 * il
+        y0, y1 = int(bottom + 1 * il), int(bottom + 9 * il)
     left = max(0, left)
     region = ink[y0:y1, left:right].astype(np.uint8)
     if region.size == 0:
@@ -963,7 +969,8 @@ def find_ottavas(ink, ps: _ProjectSystem) -> list[tuple[float, float]]:
     comps = [(left + x, y0 + y, w, h, a, i) for i, (x, y, w, h, a) in enumerate(stats) if i]
     dashes = sorted(c for c in comps
                     if OTTAVA_DASH_W[0] * il <= c[2] <= OTTAVA_DASH_W[1] * il
-                    and c[3] <= OTTAVA_DASH_H * il and c[4] >= 0.6 * c[2] * c[3])
+                    and c[3] <= OTTAVA_DASH_H * il
+                    and c[4] >= (0.25 if below else 0.6) * c[2] * c[3])
     runs: list[list] = []
     for d in dashes:
         for run in runs:
@@ -980,30 +987,42 @@ def find_ottavas(ink, ps: _ProjectSystem) -> list[tuple[float, float]]:
             continue
         yc = sum(d[1] + d[3] / 2 for d in run) / len(run)
         start, end = run[0][0], run[-1][0] + run[-1][2]
+        y_start = y_end = yc
+        if below:  # a long line on a leaning page: its height at each end
+            y_start = sum(d[1] + d[3] / 2 for d in run[:3]) / 3
+            y_end = sum(d[1] + d[3] / 2 for d in run[-3:]) / 3
         # the hook may carry the last dash with it (one glyph, an L turned over)
-        hooks = [c for c in comps if c[2] <= OTTAVA_DASH_W[1] * il and c[3] >= 0.8 * il
+        hooks = [c for c in comps if c[2] <= OTTAVA_DASH_W[1] * il
                  and abs(c[0] - end) <= OTTAVA_GAP * il
-                 and c[1] <= yc + 0.3 * il and c[1] + c[3] >= yc + 0.7 * il]
+                 and (c[3] >= 0.5 * il and c[1] <= y_end - 0.4 * il
+                      and y_end - 0.3 * il <= c[1] + c[3] <= y_end + 0.3 * il if below
+                      else c[3] >= 0.8 * il and c[1] <= yc + 0.3 * il
+                      and c[1] + c[3] >= yc + 0.7 * il)]
         eights = [c for c in comps
                   if c[0] + c[2] < start and start - (c[0] + c[2]) <= 3.5 * il
-                  and 1.2 * il <= c[3] <= 3 * il and c[1] <= yc <= c[1] + c[3] + 0.3 * il
+                  and 1.2 * il <= c[3] <= 3 * il and c[1] <= y_start <= c[1] + c[3] + 0.3 * il
                   and _holes(labels[c[1] - y0:c[1] - y0 + c[3],
-                                    c[0] - left:c[0] - left + c[2]] == c[5]) == 2]
+                                    c[0] - left:c[0] - left + c[2]] == c[5])
+                  in ((1, 2) if below else (2,))]
         if hooks and eights:
             out.append((min(c[0] for c in eights), max(c[0] + c[2] for c in hooks)))
+        elif below and eights and end >= ps.stacks[-1][1] - 2 * il:
+            # no hook: the bracket runs on to the next line, which opens
+            # with its own "(8vb)"
+            out.append((min(c[0] for c in eights), float(ps.stacks[-1][1])))
     return out
 
 
-def _octave_shift(kind: str, voice: str | None):
+def _octave_shift(kind: str, voice: str | None, staff: str = "1"):
     """The shift is tied to the voice of the notes under it: a cross-staff
     beam leaves a lower-staff voice's notes on the upper staff, and a
     reader binds a direction with no voice to the staff's own."""
-    direction = ET.Element("direction", {"placement": "above"})
+    direction = ET.Element("direction", {"placement": "above" if staff == "1" else "below"})
     dtype = ET.SubElement(direction, "direction-type")
     ET.SubElement(dtype, "octave-shift", {"type": kind, "size": "8"})
     if voice:
         ET.SubElement(direction, "voice").text = voice
-    ET.SubElement(direction, "staff").text = "1"
+    ET.SubElement(direction, "staff").text = staff
     return direction
 
 
@@ -1031,18 +1050,31 @@ def place_ottavas(result_path: Path, omr_path: Path | None) -> int:
     if len(root.findall("part")) != 1:
         return 0
     pairs = _paired_systems(root, Path(omr_path))
-    if not pairs:
-        return 0
     placed = 0
     pages: set[str] = set()
     ink_of: dict[str, object] = {}
+
+    def ink(archive, sheet):
+        if sheet not in ink_of:
+            ink_of[sheet] = np.asarray(Image.open(io.BytesIO(
+                archive.read(f"{sheet}/BINARY.png"))).convert("L")) < 128
+        return ink_of[sheet]
+
     with zipfile.ZipFile(omr_path) as archive:
+        # 8vb under the bottom staff. A courtesy signature after the last
+        # barline is a stack of the project and no bar of the result.
+        exported, project = _systems(root), _project_systems(Path(omr_path))
+        for measures, ps in zip(exported, project) if len(exported) == len(project) else []:
+            bars = [(float(st.get("left")), float(st.get("right")))
+                    for st in ps.system.findall("stack") if st.get("special") != "CAUTIONARY"]
+            if len(ps.staff_ids) < 2 or len(bars) != len(measures):
+                continue
+            placed += _place_low_ottavas(
+                measures, ps, bars, find_ottavas(ink(archive, ps.sheet), ps, below=True))
         for measures, ps in pairs:
             if len(ps.staff_ids) < 2:
                 continue
-            if ps.sheet not in ink_of:
-                ink_of[ps.sheet] = np.asarray(Image.open(io.BytesIO(
-                    archive.read(f"{ps.sheet}/BINARY.png"))).convert("L")) < 128
+            ink(archive, ps.sheet)
             tenth = ps.il / 10
             spans = find_ottavas(ink_of[ps.sheet], ps)
             touched: set[int] = set()
@@ -1085,6 +1117,55 @@ def place_ottavas(result_path: Path, omr_path: Path | None) -> int:
     if placed:
         _drop_ottava_credits(root, pages)
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
+    return placed
+
+
+def _place_low_ottavas(measures, ps: _ProjectSystem, bars: list, spans: list) -> int:
+    """Write each 8vb bracket printed under a grand staff's bottom staff:
+    the notes of that staff between its 8 and its hook sound an octave
+    lower than printed, so each goes down an octave under an
+    <octave-shift type="up"> ("printed an octave above where it sounds").
+    `bars` are the page x of each measure. An octave shift the export
+    wrote for that staff on this system (it leaves most of them open, and
+    moves no note) gives way to the brackets read here. Returns brackets
+    written."""
+    staff = str(len(ps.staff_ids))
+    tenth = ps.il / 10
+    placed = 0
+    if spans:
+        for measure in measures:
+            for direction in list(measure.findall("direction")):
+                if direction.find(".//octave-shift") is not None and (
+                        direction.findtext("staff") or "1").strip() == staff:
+                    measure.remove(direction)
+    for start, end in spans:
+        under = []
+        for k, measure in enumerate(measures):
+            left = bars[k][0]
+            for note in measure.findall("note"):
+                try:
+                    x = left + float(note.get("default-x")) * tenth
+                except (TypeError, ValueError):
+                    continue
+                if (note.find("pitch") is not None and _note_staff(note) == staff
+                        and start - 0.5 * ps.il <= x <= end + 0.5 * ps.il):
+                    under.append((measure, note))
+        if not under:
+            continue
+        for _, note in under:
+            octave = note.find("pitch/octave")
+            octave.text = str(int(octave.text) - 1)
+        (first_measure, first), (last_measure, last) = under[0], under[-1]
+        voice = (first.findtext("voice") or "").strip() or None
+        first_measure.insert(list(first_measure).index(first),
+                             _octave_shift("up", voice, staff))
+        children = list(last_measure)
+        at = children.index(last) + 1
+        while at < len(children) and children[at].tag == "note" \
+                and children[at].find("chord") is not None:
+            at += 1
+        last_measure.insert(at, _octave_shift("stop", voice, staff))
+        placed += 1
     return placed
 
 

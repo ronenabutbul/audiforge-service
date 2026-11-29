@@ -44,7 +44,7 @@ All from `local_bench/`.
 
 | What | Command | Time |
 |---|---|---|
-| Unit tests (124 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
+| Unit tests (126 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
 | Replay, server path against bench path | `.venv-homr/bin/python ../tests/replay.py --out <dir> [--pieces "<name>"]` | 25 min for 27 pieces |
 | Re-finish one part from cached engine output | `.venv-homr/bin/python refinish.py "<piece>" <out dir>` | 1-4 min |
 | Conductor score from cached engine output | `.venv-homr/bin/python partitura.py "results/convert/<piece>" <out.musicxml>` | 150 s for Abba |
@@ -145,8 +145,15 @@ Danzon:
   our file. MuseScore draws it on every lone bar rest as soon as a file
   holds any `<multiple-rest>` (checked with a 9-bar test file). It shows
   only in the comparison render; what the app's viewer does is unchecked.
-- Still wrong there: "Poco piu mosso" reads "Poco mosso J :"; ottava
-  lines are not drawn; slurs run too long on pages 2 and 8.
+- 8vb lines under the bass staff are WRITTEN (fourth session): 24
+  brackets, notes under them an octave down
+  (`cross_staff.find_ottavas(below=True)`, `_place_low_ottavas`). Every
+  hit was looked at on the page; page 7 of the render checked. A few
+  short brackets are still missed (page 6 line 2 right end, page 9
+  lines 3 and 5), and a bracket with no hook is taken only when it runs
+  to the line's end.
+- Still wrong there: "Poco piu mosso" reads "Poco mosso J :"; slurs run
+  too long on pages 2 and 8.
 - Voice timing changed 10 bars (113, 115, 117, 167, 171, 175, 340, 344,
   365, 376); 113, 115, 117, 340, 344 looked at, the rest not.
 - "dedicado a..." and "transcribed by..." not written; bar 355 unconfirmed.
@@ -203,7 +210,8 @@ Questions waiting for Ronen:
 ## Suggested order
 
 1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).
-2. Danzon: ottava lines, long slurs, "Poco piu mosso".
+2. Danzon: the short 8vb brackets still missed, long slurs, "Poco piu
+   mosso".
 3. Counts over repeat-bar signs; copyright footers.
 4. A device check of the multirest marker and credits in the app.
 5. Ask about `main` and deploy.

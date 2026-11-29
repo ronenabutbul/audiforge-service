@@ -1887,6 +1887,44 @@ def test_lost_bar_takes_homrs_reading_when_both_neighbours_agree():
         assert ties(lost) == [["stop"], ["stop"]]
 
 
+def test_8vb_brackets_under_the_bass_staff_are_found():
+    """Danzon page 9, second line: "(8vb)" continued from the line above
+    and closed by a hook turned up, then a second "8vb" bracket. Both are
+    found under the bottom staff, and none above the top one."""
+    import io
+    import zipfile
+    import numpy as np
+    from PIL import Image
+    from app import cross_staff
+    omr = next((replay.RESULTS / "convert" / "Danzón Nº 2 - Piano").glob("*.omr"))
+    with zipfile.ZipFile(omr) as z:
+        root = ET.fromstring(z.read("sheet#7/sheet#7.xml"))
+        ink = np.asarray(Image.open(io.BytesIO(z.read("sheet#7/BINARY.png"))).convert("L")) < 128
+    il = float(root.find("scale/interline").get("main"))
+    ps = cross_staff._ProjectSystem("sheet#7", list(root.iter("system"))[1], il)
+    low = cross_staff.find_ottavas(ink, ps, below=True)
+    assert len(low) == 2 and low[0][1] < low[1][0], low
+    assert cross_staff.find_ottavas(ink, ps) == []
+
+
+def test_open_shift_on_one_staff_does_not_take_the_other_staffs_stop():
+    """Danzon bar 229: an 8vb bracket under the bass staff, and inside it
+    an "8va" the engine opened over the treble staff and never closed. The
+    open one goes; the bracket keeps its start and its stop."""
+    from app import postprocess
+    shift = lambda kind, staff: ('<direction><direction-type><octave-shift type="%s" size="8"/>'
+                                 "</direction-type><staff>%s</staff></direction>" % (kind, staff))
+    low = _pitched("C", 2, 2)
+    path = write("shifts.musicxml", score([
+        "<attributes><divisions>4</divisions><staves>2</staves></attributes>"
+        + shift("up", 2) + low, shift("down", 1) + low, low + shift("stop", 2)]))
+    tree = ET.parse(path)
+    postprocess._drop_renderer_traps(tree)
+    kept = [(s.get("type"), d.findtext("staff")) for d in tree.getroot().iter("direction")
+            for s in d.iter("octave-shift")]
+    assert kept == [("up", "2"), ("stop", "2")], kept
+
+
 def test_clef_change_the_export_missed_is_taken_from_homr():
     """Shem Tov bars 115-116: the right hand goes to the bass clef for two
     bars. Audiveris misses the small clef and pitches both bars in treble;

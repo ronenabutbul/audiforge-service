@@ -1122,7 +1122,9 @@ def _drop_renderer_traps(tree) -> int:
         keep = set()
         for entry in shifts:
             shift = entry[3]
-            number = shift.get("number") or "1"
+            # a bracket on the other staff is another bracket, whatever
+            # number the engine gave it
+            number = (shift.get("number") or "1", (entry[1].findtext("staff") or "1").strip())
             if shift.get("type") in ("up", "down"):
                 open_by_number[number] = entry
             elif shift.get("type") == "stop" and number in open_by_number:
