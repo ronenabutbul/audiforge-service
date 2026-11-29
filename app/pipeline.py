@@ -738,6 +738,10 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path,
         from app import cross_staff
         steps.run("slash-bar staves from homr", cross_staff.fill_empty_staves_from_homr,
                   result, homr, default=0)
+    from app import rhythm_slashes
+    rhythm = steps.run("rhythm slashes", rhythm_slashes.place, omr, result, default=0)
+    steps.note("rhythm_slashes", rhythm, f"{rhythm} bars of stemmed rhythm slashes placed "
+               "from the page")
     from app import lead_chords
     chords = steps.run("chord names", lead_chords.place, omr, result, hbars, default=0)
     steps.note("chord_names", chords, f"{chords} chord names placed from the page")

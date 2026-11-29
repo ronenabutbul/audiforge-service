@@ -210,15 +210,34 @@ def _slash_onsets(omr: Path, hbars: list[dict] | None) -> dict[str, dict[int, li
         return {}
 
 
-def read_pages(omr: Path, verbose: bool = False, hbars: list[dict] | None = None) -> list[dict]:
+def _add_rhythm_onsets(slashes: dict, omr: Path, result: Path) -> None:
+    """The stemmed rhythm slashes written into `result` (`rhythm_slashes`)
+    added to `slashes`: Audiveris reads none of them either."""
+    try:
+        try:
+            from app.rhythm_slashes import slash_onsets
+        except ImportError:
+            from rhythm_slashes import slash_onsets
+        for sheet, rows in slash_onsets(omr, result).items():
+            for si, xs in rows.items():
+                slashes.setdefault(sheet, {}).setdefault(si, []).extend(xs)
+    except Exception:  # noqa: BLE001 - the names are placed without them
+        pass
+
+
+def read_pages(omr: Path, verbose: bool = False, hbars: list[dict] | None = None,
+               result: Path | None = None) -> list[dict]:
     """Every page that prints chord names, with its names: each
     {sheet, system, x, x1, chord, il, onsets}. Pages that do not are left
-    out (see the module note for the rule)."""
+    out (see the module note for the rule). With `result`, the stemmed
+    rhythm slashes written into it are onsets too."""
     import numpy as np
     from PIL import Image
 
     pages = []
     slashes = _slash_onsets(omr, hbars)
+    if result is not None:
+        _add_rhythm_onsets(slashes, omr, result)
     with zipfile.ZipFile(omr) as z:
         for name in _sheet_names(z):
             root = ET.fromstring(z.read(f"{name}/{name}.xml").decode("utf-8", "replace"))
@@ -418,7 +437,7 @@ def place(omr_path: Path, result_path: Path, hbars: list[dict] | None = None,
     omr_path, result_path = Path(omr_path), Path(result_path)
     if hbars is None:
         hbars = detect_hbars(omr_path)
-    pages = read_pages(omr_path, verbose, hbars)
+    pages = read_pages(omr_path, verbose, hbars, result_path)
     if not pages:
         return 0
     tree = ET.parse(result_path)
