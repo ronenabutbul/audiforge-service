@@ -1887,6 +1887,115 @@ def test_lost_bar_takes_homrs_reading_when_both_neighbours_agree():
         assert ties(lost) == [["stop"], ["stop"]]
 
 
+def test_clef_change_the_export_missed_is_taken_from_homr():
+    """Shem Tov bars 115-116: the right hand goes to the bass clef for two
+    bars. Audiveris misses the small clef and pitches both bars in treble;
+    homr reads it. The notes stand on the same lines in both readings, so
+    the clef is written, the notes take their bass-clef pitches, and the
+    treble clef comes back after. Where the notes do not stand on the same
+    lines nothing is changed."""
+    from app import cross_staff
+    head = lambda sign, line: (
+        "<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+        "</time><staves>2</staves>"
+        f'<clef number="1"><sign>{sign}</sign><line>{line}</line></clef>'
+        '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    clef = lambda sign, line: (f'<attributes><clef number="1"><sign>{sign}</sign>'
+                               f"<line>{line}</line></clef></attributes>")
+    low = backup(16) + _pitched("C", 2, 2)
+    rest = ("<note><rest><display-step>B</display-step><display-octave>4</display-octave>"
+            "</rest><duration>4</duration><voice>1</voice><staff>1</staff></note>")
+    two = lambda a, b, o: _pitched(a, o, 1, 6) + _pitched(b, o, 1, 6) + rest + low
+    plain = _pitched("E", 4, 1) + low
+    # treble G4 B4 stand where bass B2 D3 stand: the second and third lines
+    for name, ours, taken in (("same-lines", two("G", "B", 4), True),
+                              ("other-lines", two("A", "C", 4), False)):
+        aud = write(f"clef-{name}.musicxml",
+                    score([head("G", 2) + plain, ours, ours, plain]))
+        homr = write(f"clef-homr-{name}.musicxml",
+                     score([head("G", 2) + plain,
+                            clef("F", 4) + _pitched("B", 2, 1, 6) + _pitched("D", 3, 1, 6)
+                            + rest + low,
+                            _pitched("B", 2, 1, 6) + _pitched("D", 3, 1, 6) + rest + low,
+                            clef("G", 2) + plain]))
+        count = cross_staff.take_clef_changes_from_homr(aud, homr)
+        bars = ET.parse(aud).getroot().find("part").findall("measure")
+        signs = [[c.findtext("sign") for c in b.iter("clef") if c.get("number") == "1"]
+                 for b in bars]
+        upper = [[x for x in bar if x.endswith("/1")] for bar in _pitches(aud)]
+        if not taken:
+            assert count == 0 and signs == [["G"], [], [], []], name
+            continue
+        assert count == 1
+        assert signs == [["G"], ["F"], [], ["G"]], signs
+        assert upper == [["E4/1"], ["B2/1", "D3/1"], ["B2/1", "D3/1"], ["E4/1"]], upper
+        # a rest keeps its height: the middle line is B4 in treble, D3 in bass
+        moved = bars[1].find("note/rest")
+        assert (moved.findtext("display-step"), moved.findtext("display-octave")) == ("D", "3")
+
+
+def test_metronome_mark_is_not_written_twice_one_bar_apart():
+    """Danzon bar 280, "Con fuoco q = 172": the reader that knows only
+    where the number stands puts the mark over 281, the reader that sees
+    the note glyph over 280. One mark is printed, so one is written, on
+    the bar the glyph stands over. A mark of another speed next door stays."""
+    from app import fix_hbars, page_words
+    mark = lambda bpm: ('<direction placement="above"><direction-type><metronome>'
+                        f'<beat-unit>quarter</beat-unit><per-minute>{bpm}</per-minute>'
+                        f'</metronome></direction-type><sound tempo="{bpm}"/></direction>')
+    rest = '<note><rest measure="yes"/><duration>4</duration></note>'
+    head = "<attributes><divisions>1</divisions></attributes>"
+    real = fix_hbars._locate_marks
+    fix_hbars._locate_marks = lambda omr, hbars, marks, **kw: [(2, m[3]) for m in marks]
+    try:
+        for name, old, kept in (("same", 172, [[], ["172"], []]),
+                                ("other", 120, [[], ["172"], ["120"]])):
+            path = write(f"metronome-{name}.musicxml",
+                         score([head + rest, rest, mark(old) + rest]))
+            placed = page_words.place_metronomes(
+                Path("none.omr"), path, [], marks=[(0, 0, 0, (172, "quarter", False, None))])
+            assert placed == 1
+            bars = ET.parse(path).getroot().find("part").findall("measure")
+            assert [[e.text for e in b.iter("per-minute")] for b in bars] == kept, name
+    finally:
+        fix_hbars._locate_marks = real
+
+
+def test_unread_bars_of_a_single_staff_take_homrs_reading():
+    """Abba Viola, bars 91-94: four whole notes. Audiveris writes three
+    bars with nothing in them and loses the fourth (a "?" bar put back).
+    homr reads all four; the run is filled when the bars either side agree,
+    and a tie homr carries into the run is closed on our note. Where the
+    bar after the run disagrees nothing is written."""
+    from app import cross_staff
+    from app.grand_staff import _filler
+    head = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+            '</time><clef><sign>C</sign><line>3</line></clef></attributes>')
+    tied = lambda kind: (f'<tie type="{kind}"/><voice>1</voice>', "<voice>1</voice>")
+    note = lambda step: _pitched(step, 4, 1)
+    rest = ('<note><rest measure="yes"/><duration>16</duration><voice>1</voice></note>')
+    filler = ET.tostring(_filler(16, 1), encoding="unicode")
+    filler = filler[filler.index(">") + 1:filler.rindex("</measure>")]
+    for name, after, filled in (("agree", "E", True), ("disagree", "G", False)):
+        aud = write(f"unread-{name}.musicxml",
+                    score([head + rest, filler, "", "", note("E"), note("F")]))
+        homr_bars = [head + rest, note("D"), note("C"),
+                     note("B").replace(*reversed(tied("start"))),
+                     note(after), note("F")]
+        homr = write(f"unread-homr-{name}.musicxml", score(homr_bars))
+        count = cross_staff.fill_unread_run_from_homr(aud, homr)
+        got = _pitches(aud)
+        if not filled:
+            assert count == 0 and got[1:4] == [[], [], []], name
+            continue
+        assert count == 3, count
+        assert got[1:4] == [["D4/1"], ["C4/1"], ["B4/1"]], got
+        bars = ET.parse(aud).getroot().find("part").findall("measure")
+        assert not any((w.text or "") == "?" for w in bars[1].iter("words"))
+        # the tie homr starts on the B has no B after it: taken off
+        assert not bars[3].findall("note/tie")
+
+
 def _ledger_dot_case(name: str, real_dot: bool):
     """One lower-staff head on a ledger line above its staff, its ledger
     sticking out right of it, read by Audiveris as dotted."""
@@ -2164,6 +2273,16 @@ def test_unread_signature_digit_takes_the_reading_of_its_look_alikes():
         grand_staff._ocr_digit = real
     assert found == [[[({6}, {8})], [({6}, {8})]]]
     assert not grand_staff._same_digit(six, eight)
+
+
+def test_divisions_of_zero_keep_the_divisions_before_them():
+    """Audiveris writes <divisions>0 on a page it read no rhythm in (Arik
+    Einstein, page 4). The bar lengths after it are still measured."""
+    from app import grand_staff
+    bars = ET.fromstring(
+        "<part><measure><attributes><divisions>4</divisions></attributes></measure>"
+        "<measure><attributes><divisions>0</divisions></attributes></measure></part>")
+    assert grand_staff._meters_in_force(bars.findall("measure")) == [(4, 4, 4), (4, 4, 4)]
 
 
 def test_engraved_digit_is_read_by_its_shape():

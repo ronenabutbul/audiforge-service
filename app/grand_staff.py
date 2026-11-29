@@ -759,7 +759,8 @@ def _meters_in_force(measures) -> list[tuple[int, int, int]]:
     out = []
     for m in measures:
         for attrs in m.findall("attributes"):
-            divisions = int(attrs.findtext("divisions") or divisions)
+            # Audiveris writes <divisions>0 on a page it read no rhythm in
+            divisions = int(attrs.findtext("divisions") or 0) or divisions
             t = attrs.find("time")
             if t is not None and (t.findtext("beats") or "").isdigit():
                 beats, beat_type = int(t.findtext("beats")), int(t.findtext("beat-type"))

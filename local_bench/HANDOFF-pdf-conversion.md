@@ -44,7 +44,7 @@ All from `local_bench/`.
 
 | What | Command | Time |
 |---|---|---|
-| Unit tests (120 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
+| Unit tests (124 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
 | Replay, server path against bench path | `.venv-homr/bin/python ../tests/replay.py --out <dir> [--pieces "<name>"]` | 25 min for 27 pieces |
 | Re-finish one part from cached engine output | `.venv-homr/bin/python refinish.py "<piece>" <out dir>` | 1-4 min |
 | Conductor score from cached engine output | `.venv-homr/bin/python partitura.py "results/convert/<piece>" <out.musicxml>` | 150 s for Abba |
@@ -109,8 +109,13 @@ block moved to its printed beat), `page_words.place_dashed_terms`.
 Verovio viewer reads it as a display hint. Not tested on a device.
 
 Piano, Shem Tov:
-- Page 4, engine misreads with no rule found yet: 110, 112, 115-116 (clef
-  change lost), 122, 131, 133, 134, 140, 141. Bar 143 voice order.
+- Bars 115-116 FIXED (fourth session): the bass clef the right hand
+  takes for two bars is read by homr and missed by Audiveris;
+  `cross_staff.take_clef_changes_from_homr` writes it when the notes of
+  both readings stand on the same lines. Render:
+  `~/Downloads/converted/shemtov-piano-clef-change/`.
+- Page 4, engine misreads with no rule found yet: 110, 112, 122, 131,
+  133, 134, 140, 141. Bar 143 voice order.
 - Bar 93: plain and stemmed slashes mixed, left as rests.
 - The "8" and "4" counts over repeat-bar signs (bars 219, 223) not written.
 - Copyright footer not read: the hand font's R reads as "2aF1 Kkauz" and
@@ -134,10 +139,14 @@ Danzon:
   three music fonts first (`grand_staff._font_digit`, shapes in
   `app/time_digit_shapes.py`, made by `make_time_digit_shapes.py`).
   Render: `~/Downloads/converted/danzon-piano-time-signatures/`.
-- Still wrong there: a "1" is drawn over single whole-bar rests (20-22,
-  199-202, 281) and bar 281 repeats the q=172 tempo of 280; "Poco piu
-  mosso" reads "Poco mosso J :"; ottava lines are not drawn; slurs run
-  too long on pages 2 and 8.
+- The doubled q=172 at 280-281 FIXED: two readers placed the same mark
+  one bar apart; `page_words.place_metronomes` now removes the copy.
+- The "1" over single whole-bar rests (20-22, 199-202, 281) is NOT in
+  our file. MuseScore draws it on every lone bar rest as soon as a file
+  holds any `<multiple-rest>` (checked with a 9-bar test file). It shows
+  only in the comparison render; what the app's viewer does is unchecked.
+- Still wrong there: "Poco piu mosso" reads "Poco mosso J :"; ottava
+  lines are not drawn; slurs run too long on pages 2 and 8.
 - Voice timing changed 10 bars (113, 115, 117, 167, 171, 175, 340, 344,
   365, 376); 113, 115, 117, 340, 344 looked at, the rest not.
 - "dedicado a..." and "transcribed by..." not written; bar 355 unconfirmed.
@@ -162,6 +171,13 @@ Abba conductor:
   143, 145, 147, 169-172).
 
 Other pieces:
+- Abba Viola and Timpani (MS) FIXED (fourth session): whole notes the
+  export dropped (a "?" bar at 127, bars 91-94 and 102 in Viola) are
+  taken from homr when the bars either side agree
+  (`cross_staff.fill_unread_run_from_homr`, one-staff parts only).
+- Arik Einstein: the export writes `<divisions>0` on page 4; the page
+  time-signature step crashed on it since the Danzon change and is
+  guarded now. Bars 46-47 there still have no notes.
 - Adele - Trumpet 1: bar 85 key change one bar late, bars 96-102 single
   rests where the page prints an 8-bar multirest; the export's second part
   ("Voice") is ignored. Bacchanale: composer and arranger lines overprint,
@@ -186,10 +202,8 @@ Questions waiting for Ronen:
 
 ## Suggested order
 
-1. The "?" bars in Abba Viola and Timpani (MS): a printed tied whole
-   note at a line's end comes back as a "?" rest. Then the "1" over
-   single-bar rests in Danzon.
-2. Shem Tov page 4 misreads, starting with the lost clef change (115-116).
+1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).
+2. Danzon: ottava lines, long slurs, "Poco piu mosso".
 3. Counts over repeat-bar signs; copyright footers.
 4. A device check of the multirest marker and credits in the app.
 5. Ask about `main` and deploy.

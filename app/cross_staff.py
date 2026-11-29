@@ -288,6 +288,155 @@ def _paired_systems(result_root, omr_path: Path):
             if len(m) == len(s.stacks) == len(s.measures)]
 
 
+def _opening_clefs(measure) -> dict[str, tuple]:
+    """The clef changes a measure declares before its first note."""
+    out: dict[str, tuple] = {}
+    for el in measure:
+        if el.tag == "note":
+            break
+        for clef in el.findall("clef") if el.tag == "attributes" else []:
+            key = _clef_key(clef)
+            if key is not None:
+                out[_staff(clef)] = key
+    return out
+
+
+def _places(measure, staff: str, clef: tuple) -> list[int]:
+    """Where the notes of `staff` stand on the staff, counted from its
+    bottom line, when their pitches are read in `clef`."""
+    out = []
+    for n in _staff_notes(measure, staff):
+        try:
+            out.append(_diatonic(n.findtext("pitch/step").strip(),
+                                 int(n.findtext("pitch/octave").strip())) - _bottom_line(clef))
+        except (AttributeError, ValueError):
+            pass
+    return sorted(out)
+
+
+def take_clef_changes_from_homr(result_path: Path, homr_path: Path | None) -> int:
+    """Write a clef change Audiveris did not read and homr did, and pitch
+    the notes under it.
+
+    Audiveris misses a small clef printed before a barline (the right hand
+    going down to the bass clef for two bars): it then pitches those bars
+    in the old clef, a sixth too high and two octaves up. homr reads the
+    change. The two readings are paired bar for bar; a change homr holds
+    at a bar's start, for a passage in which the result has no clef change
+    of its own, is taken when the notes agree with it: in every paired bar
+    of the passage where both engines read notes on that staff, they stand
+    on the same lines and spaces - which gives homr's pitches only under
+    homr's clef - and there are at least two such notes. The clef goes in
+    at the passage's first bar, the clef homr returns to at the bar after
+    it, and each note keeps its place on the staff and takes the pitch
+    that place has. Returns clef changes written."""
+    if homr_path is None or not Path(homr_path).exists():
+        return 0
+    tree = ET.parse(result_path)
+    root = tree.getroot()
+    base_part = root.find("part")
+    sec_part = ET.parse(homr_path).getroot().find("part")
+    if base_part is None or sec_part is None or len(root.findall("part")) != 1:
+        return 0
+    if "2" not in {(a.findtext("staves") or "").strip() for a in base_part.iter("attributes")}:
+        return 0
+    base, sec = base_part.findall("measure"), sec_part.findall("measure")
+    to_base = {j: i for i, j in _pair_bars(base, sec).items()}
+    base_clefs = _clefs_by_measure(base_part)
+    fifths = _fifths_by_measure(base_part)
+
+    written = 0
+    for staff in ("1", "2"):
+        # homr's clef per bar, and the bars where it changes
+        current, per_bar, changes = None, [], []
+        for j, m in enumerate(sec):
+            new = _opening_clefs(m).get(staff)
+            if new is not None and current is not None and new != current:
+                changes.append(j)
+            current = new or current
+            per_bar.append(current)
+        for n, j in enumerate(changes):
+            stop = changes[n + 1] if n + 1 < len(changes) else len(sec)
+            old, new = per_bar[j - 1], per_bar[j]
+            if j not in to_base or (stop < len(sec) and stop not in to_base):
+                continue
+            first = to_base[j]
+            last = to_base[stop] if stop < len(sec) else len(base)
+            if last - first != stop - j:
+                continue  # a bar one engine holds and the other does not
+            ours = base[first:last]
+            if any(base_clefs[id(m)].get(staff) != old for m in ours) or any(
+                    _staff(c) == staff for m in ours for c in m.iter("clef")):
+                continue
+            agreeing = 0
+            for k, m in enumerate(ours):
+                theirs = sec[j + k]
+                mine, yours = _places(m, staff, old), _places(theirs, staff, new)
+                if not mine or not yours:
+                    continue
+                if to_base.get(j + k) != first + k or mine != yours:
+                    agreeing = -1
+                    break
+                agreeing += len(mine)
+            if agreeing < 2:
+                continue
+            for m in ours:
+                carried: dict = {}
+                for note in _staff_notes(m, staff):
+                    _repitch(note, old, new, fifths[id(m)], carried)
+                    _replace_rest(note, old, new)
+            _open_with_clef(ours[0], staff, new)
+            if last < len(base) and per_bar[stop] is not None:
+                _open_with_clef(base[last], staff, per_bar[stop])
+            written += 1
+    if written:
+        tree.write(result_path, encoding="UTF-8", xml_declaration=True)
+    return written
+
+
+def _replace_rest(note, old: tuple, new: tuple) -> None:
+    """Keep a rest at its height on the staff under a new clef: its place
+    is written as the pitch that height has."""
+    rest = note.find("rest")
+    if rest is None or rest.find("display-step") is None:
+        return
+    try:
+        at = _diatonic(rest.findtext("display-step").strip(),
+                       int(rest.findtext("display-octave").strip()))
+    except (AttributeError, ValueError):
+        return
+    at += _bottom_line(new) - _bottom_line(old)
+    rest.find("display-step").text = _STEPS[at % 7]
+    rest.find("display-octave").text = str(at // 7)
+
+
+def _open_with_clef(measure, staff: str, clef: tuple) -> None:
+    """Declare `clef` for `staff` at the measure's start, replacing a clef
+    the measure already opens that staff with."""
+    sign, line, shift = clef
+    attrs = None
+    for el in measure:
+        if el.tag == "note":
+            break
+        if el.tag == "attributes":
+            attrs = el
+            for old in [c for c in el.findall("clef") if _staff(c) == staff]:
+                el.remove(old)
+    if attrs is None:
+        attrs = ET.Element("attributes")
+        at = sum(1 for el in measure if el.tag == "print")
+        measure.insert(at, attrs)
+    el = ET.Element("clef", {"number": staff})
+    ET.SubElement(el, "sign").text = sign
+    ET.SubElement(el, "line").text = str(line)
+    if shift:
+        ET.SubElement(el, "clef-octave-change").text = str(shift)
+    # <clef> follows divisions, key, time, staves, part-symbol, instruments
+    at = sum(1 for c in attrs if c.tag in ("footnote", "level", "divisions", "key", "time",
+                                           "staves", "part-symbol", "instruments", "clef"))
+    attrs.insert(at, el)
+
+
 def _clefs_by_measure(part) -> dict[int, dict[str, tuple]]:
     """Clef of each staff in force at each measure's first note (by id):
     the clefs before it, and the measure's own up to that note."""
@@ -1135,6 +1284,104 @@ def fill_lost_bars_from_homr(result_path: Path, homr_path: Path | None) -> int:
     return _fill_from_homr(result_path, homr_path, lost=True)
 
 
+def fill_unread_run_from_homr(result_path: Path, homr_path: Path | None) -> int:
+    """In a part of one staff, write homr's reading into a run of bars the
+    export holds nothing for: bars with no note at all and "?" bars put
+    back at a line's end. Audiveris drops a row of whole notes this way
+    (it reads each as nothing), and homr reads them.
+
+    The run is counted from a bar next to it that both engines read notes
+    in: homr's bars from that bar's partner on are the run's, one for one.
+    The bars on both sides must agree (the same pitches, or silence in
+    both), and each homr bar must be one voice of notes exactly as long as
+    the bar. A run is filled whole or not at
+    all. Returns notes written."""
+    if homr_path is None or not Path(homr_path).exists():
+        return 0
+    tree = ET.parse(result_path)
+    root = tree.getroot()
+    base_part = root.find("part")
+    sec_part = ET.parse(homr_path).getroot().find("part")
+    if base_part is None or sec_part is None or len(root.findall("part")) != 1:
+        return 0
+    if {(a.findtext("staves") or "").strip()
+            for a in base_part.iter("attributes")} - {"", "1"}:
+        return 0
+    base, sec = base_part.findall("measure"), sec_part.findall("measure")
+    pairs = _pair_bars(base, sec)
+    base_meter, sec_meter = _meters(base_part), _meters(sec_part)
+    clefs = _clefs_by_measure(base_part)
+
+    def unread(m) -> bool:
+        return not m.findall("note") or _is_lost_bar(m)
+
+    def silent(m) -> bool:
+        notes = m.findall("note")
+        return bool(notes) and all(n.find("rest") is not None for n in notes)
+
+    def agree(i: int, j: int) -> bool:
+        if not 0 <= i < len(base) or not 0 <= j < len(sec):
+            return False
+        ours, theirs = _staff_pitches(base[i], "1"), _staff_pitches(sec[j], "1")
+        if ours or theirs:
+            return ours == theirs
+        return silent(base[i]) and silent(sec[j])
+
+    def pitched(i: int) -> bool:
+        return 0 <= i < len(base) and bool(_staff_pitches(base[i], "1"))
+
+    written, i = 0, 0
+    filled: dict[tuple[int, str], int] = {}
+    held: dict[int, int] = {}
+    while i < len(base):
+        if not unread(base[i]):
+            i += 1
+            continue
+        start = i
+        while i < len(base) and unread(base[i]):
+            i += 1
+        # counted from a neighbour both engines read notes in
+        if pitched(i) and pairs.get(i) is not None:
+            first = pairs[i] - (i - start)
+        elif pitched(start - 1) and pairs.get(start - 1) is not None:
+            first = pairs[start - 1] + 1
+        else:
+            continue
+        if not agree(start - 1, first - 1) or not agree(i, first + i - start):
+            continue
+        plan = []
+        for k in range(start, i):
+            theirs = sec[first + k - start]
+            notes = _staff_notes(theirs, "1")
+            scale = Fraction(base_meter[id(base[k])][0], sec_meter[id(theirs)][0])
+            clef = clefs[id(base[k])].get("1")
+            if (not notes or any(n.find("pitch") is None for n in notes)
+                    or clef is None or not all(_on_or_near(n, clef) for n in notes)
+                    or not _fills_bar(notes, _bar_length(base_meter[id(base[k])]) / scale)
+                    or any((_duration(n) * scale).denominator != 1 for n in notes)):
+                plan = None
+                break
+            plan.append((k, first + k - start, scale))
+        if not plan:
+            continue
+        held.update({start - 1: first - 1, i: first + i - start})
+        for k, j, scale in plan:
+            if _is_lost_bar(base[k]):
+                _clear_lost_bar(base[k])
+            copied = _copy_staff(base[k], sec[j], "1", scale)
+            if copied:
+                filled[(k, "1")] = j
+                held[k] = j
+                written += copied
+    # homr writes a tie as a slur: ties are written, the slurs dropped
+    _tie_into(base, sec, filled, held)
+    _tie_across(base, sec, filled, held)
+    _close_copied_ties(base, filled)
+    if written:
+        tree.write(result_path, encoding="UTF-8", xml_declaration=True)
+    return written
+
+
 def _is_lost_bar(measure) -> bool:
     """A "?" bar of silence put in for a bar the export lost."""
     words = [(w.text or "").strip() for w in measure.iter("words")]
@@ -1292,7 +1539,13 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
     if base_part is None or sec_part is None or len(tree.getroot().findall("part")) != 1:
         return 0
     staves = {(a.findtext("staves") or "").strip() for a in base_part.iter("attributes")}
-    if "2" not in staves:
+    # a part of one staff has no other hand to pair its bars by, so only a
+    # lost bar is filled there: the bar between two bars both engines agree on
+    if "2" in staves:
+        staff_names = ["1", "2"]
+    elif lost and staves <= {"", "1"}:
+        staff_names = ["1"]
+    else:
         return 0
     base, sec = base_part.findall("measure"), sec_part.findall("measure")
     pairs = _pair_bars(base, sec)
@@ -1305,12 +1558,12 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
         chord", not what is printed on the other staff, and the rests of a
         "?" bar were put in for a bar nobody read: neither is a reading."""
         unread = _is_placeholder(m)
-        return [s for s in ("1", "2")
+        return [s for s in staff_names
                 if any(not _is_slash(n) and not (unread and n.find("rest") is not None)
                        for n in _staff_notes(m, s))]
 
     def slashed(m) -> list[str]:
-        return [s for s in ("1", "2") if any(_is_slash(n) for n in _staff_notes(m, s))]
+        return [s for s in staff_names if any(_is_slash(n) for n in _staff_notes(m, s))]
 
     def trusted(i: int) -> bool:
         j = pairs.get(i)
@@ -1366,7 +1619,7 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
             # of slash bars, as far as the pairing holds still around it
             continue
         usable = []
-        for staff in ("1", "2"):
+        for staff in staff_names:
             if (staff in read and staff not in short) or (
                     not lost and staff in slashed(base[i])):
                 continue
@@ -1384,7 +1637,7 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
         if lost:
             # whole or not at all: a half-filled "?" bar would hide the
             # staff that is still missing
-            if usable != ["1", "2"]:
+            if usable != staff_names:
                 continue
             _clear_lost_bar(base[i])
         if usable and not lost and _is_placeholder(base[i]):
@@ -1399,6 +1652,7 @@ def _fill_from_homr(result_path: Path, homr_path: Path | None, lost: bool) -> in
                 written += count
     _tie_into(base, sec, filled, pairs)
     _tie_across(base, sec, filled, pairs)
+    _close_copied_ties(base, filled)
     if written:
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
     return written
@@ -1511,6 +1765,47 @@ def _tie_into(base, sec, filled: dict, pairs: dict) -> None:
                     _add_tie(earlier, "start")
                     _add_tie(later, "stop")
                     break
+
+
+def _remove_tie(note, kind: str) -> None:
+    for tie in [t for t in note.findall("tie") if t.get("type") == kind]:
+        note.remove(tie)
+    for notations in note.findall("notations"):
+        for tied in [t for t in notations.findall("tied") if t.get("type") == kind]:
+            notations.remove(tied)
+        if not len(notations):
+            note.remove(notations)
+
+
+def _close_copied_ties(base, filled: dict) -> None:
+    """homr also writes a tie as a tie. A copied note brings its end of one
+    along; the other end is on a note the copy did not touch. That note is
+    given its end when it has the same pitch and touches the bar line from
+    the other side; a copied end with no such note is taken off."""
+    def has(note, kind):
+        return any(t.get("type") == kind for t in note.findall("tie"))
+
+    def edge(i: int, staff: str, closing: bool) -> list:
+        if not 0 <= i < len(base):
+            return []
+        timed = [(n, onset) for n, onset in _timeline(base[i])
+                 if n.tag == "note" and _note_staff(n) == staff
+                 and n.find("grace") is None]
+        end = max((onset + _duration(n) for n, onset in timed), default=0)
+        return [n for n, onset in timed if n.find("pitch") is not None
+                and (onset + _duration(n) == end if closing else onset == 0)]
+
+    for (i, staff) in filled:
+        for kind, other_kind, j, closing in (("stop", "start", i - 1, True),
+                                             ("start", "stop", i + 1, False)):
+            mine = [n for n in edge(i, staff, not closing) if has(n, kind)]
+            others = edge(j, staff, closing)
+            for note in mine:
+                match = [o for o in others if _pitch_key(o) == _pitch_key(note)]
+                if match:
+                    _add_tie(match[0], other_kind)
+                else:
+                    _remove_tie(note, kind)
 
 
 def _pitch_key(note) -> tuple:

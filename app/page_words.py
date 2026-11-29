@@ -261,6 +261,15 @@ def place_metronomes(omr_path: Path, result_path: Path, hbars: list[dict],
         if bi is None or measures[bi].find(".//metronome") is not None:
             continue
         measure = measures[bi]
+        # The same printed mark, put one bar off by the reader that knows
+        # only where its number stands ("= 172" ends over the next bar):
+        # the mark belongs to the bar its note glyph stands over.
+        for near in (bi - 1, bi + 1):
+            if not 0 <= near < len(measures):
+                continue
+            for other in measures[near].findall("direction"):
+                if other.findtext(".//metronome/per-minute") == str(bpm):
+                    measures[near].remove(other)
         d = ET.Element("direction", placement="above")
         metronome = ET.SubElement(ET.SubElement(d, "direction-type"), "metronome")
         ET.SubElement(metronome, "beat-unit").text = unit

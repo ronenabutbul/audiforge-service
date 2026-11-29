@@ -672,6 +672,11 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path,
             from app import cross_staff
             steps.run("lost bars from homr", cross_staff.fill_lost_bars_from_homr,
                       result, homr, default=0)
+        from app import cross_staff
+        runs = steps.run("unread bars from homr", cross_staff.fill_unread_run_from_homr,
+                         result, homr, default=0)
+        steps.note("unread_bars", runs, f"{runs} note(s) written into bars the "
+                   "export held nothing for" if runs else None)
         steps.run("system keys", grand_staff.repair_keys, omr, result, default=0)
         # The export is read again below (bars it holds that the result
         # lacks are grafted back): it must not bring back what was cut.
@@ -829,6 +834,10 @@ def finish(work: Path, homr: Path | None, audiveris: Path | None, result: Path,
                                              default=0))
         steps.run("8va brackets", cross_staff.place_ottavas, result, omr, default=0)
         steps.run("misread clefs", cross_staff.drop_misread_baritone_clefs, result, default=0)
+        clefs = steps.run("clef changes from homr", cross_staff.take_clef_changes_from_homr,
+                          result, homr, default=0)
+        steps.note("clef_changes", clefs, f"{clefs} clef change(s) the export missed "
+                   "written" if clefs else None)
         steps.run("empty staves from homr", cross_staff.fill_empty_staves_from_homr,
                   result, homr, default=0)
 
