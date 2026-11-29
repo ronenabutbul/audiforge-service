@@ -468,10 +468,14 @@ def _signature_blob(ink, x0: int, x1: int, lines: list[float], il: float):
     band = _without_staff_lines(band, [y - max(y0, 0) for y in lines], il)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(band, connectivity=8)
     keep = np.zeros_like(band)
+    crumbs = []
     for k in range(1, n):
         x, y, w, h, area = stats[k]
         # a barline, stem or beam runs out of the band; a digit stays in it
-        if y == 0 or y + h >= band.shape[0] or area < 0.3 * il * il:
+        if y == 0 or y + h >= band.shape[0]:
+            continue
+        if area < 0.3 * il * il:
+            crumbs.append(k)
             continue
         keep[labels == k] = 1
     cols = np.where(keep.any(0))[0]
@@ -482,6 +486,14 @@ def _signature_blob(ink, x0: int, x1: int, lines: list[float], il: float):
     last = first
     while last + 1 < keep.shape[1] and keep[:, last + 1].any():
         last += 1
+    # taking the staff lines out cuts a 6, a 9 or a 3 where its bowl runs
+    # along a line; the pieces cut off belong to the digit they stand in
+    reach = int(round(0.3 * il))
+    for k in crumbs:
+        x, y, w, h, area = stats[k]
+        if x >= first - reach and x + w - 1 <= last + reach and area >= 4:
+            keep[labels == k] = 1
+            first, last = min(first, x), max(last, x + w - 1)
     glyph = keep[:, first:last + 1]
     mid = int(round(lines[2] - y0))
     halves = []
@@ -551,6 +563,50 @@ def _same_digit(a, b) -> bool:
     return (sa & sb).sum() >= SAME_DIGIT_IOU * max((sa | sb).sum(), 1)
 
 
+# A printed digit is a music font's digit when it overlaps one that much
+# and the next best digit that much less. Measured on 800 glyphs of 38
+# pieces: every match above these is the digit the page prints, and a
+# clef, a rest or a note head stays under 0.56. A 0 and a 1 are left to
+# the text reader: a percussion clef matches a 0 and a stem a 1.
+FONT_DIGIT_MIN = 0.6
+FONT_DIGIT_LEAD = 0.05
+_font_shapes: list | None = None
+
+
+def _font_digit(blob) -> tuple[int | None, bool]:
+    """The digit a printed time-signature digit is in an engraved font
+    (`time_digit_shapes`), or None, and whether it leads the next best
+    digit clearly. tesseract is trained on text: it reads a music font's
+    6 as a 5 or as nothing, and its 3 as a 7. When only a 0 or a 1 comes
+    close the lead is not clear (a 6 and a 9 are a 0 with a tail)."""
+    import numpy as np
+    global _font_shapes
+    if _font_shapes is None:
+        from app.time_digit_shapes import SHAPES
+        _font_shapes = [(d, np.unpackbits(np.frombuffer(bytes.fromhex(h), np.uint8))
+                         .reshape(24, 16).astype(bool)) for d, h in SHAPES]
+    shape = _digit_shape(blob)
+    best: dict[int, float] = {}
+    for digit, known in _font_shapes:
+        overlap = (shape & known).sum() / max((shape | known).sum(), 1)
+        best[digit] = max(best.get(digit, 0.0), float(overlap))
+    (digit, score), (rival, second) = sorted(best.items(), key=lambda kv: -kv[1])[:2]
+    if score < FONT_DIGIT_MIN or digit in (0, 1):
+        return None, False
+    if score - second >= FONT_DIGIT_LEAD:
+        return digit, True
+    return (digit if rival in (0, 1) else None), False
+
+
+def _read_digit(blob) -> set[int]:
+    """A clear font match is the digit; else what tesseract reads; else a
+    font match only a 0 or a 1 rivals."""
+    digit, clear = _font_digit(blob)
+    if clear:
+        return {digit}
+    return _ocr_digit(blob) or ({digit} if digit is not None else set())
+
+
 def _read_signatures(ink_rows) -> list[list]:
     """Digits read in each signature found (`_signature_ink`): per system,
     per stack, None or one (upper digits, lower digits) per staff.
@@ -562,7 +618,7 @@ def _read_signatures(ink_rows) -> list[list]:
     read all agree."""
     glyphs = [g for row in ink_rows for found in row if found
               for up, low, _ in found for g in (up, low)]
-    reads = [_ocr_digit(g) for g in glyphs]
+    reads = [_read_digit(g) for g in glyphs]
     filled = []
     for g, read in zip(glyphs, reads):
         if read:
@@ -620,8 +676,10 @@ def _signature_ink(omr_path: Path) -> list[list[list | None]]:
                             start = float(header.get("stop"))
                             if header.find("time") is not None:
                                 start -= 2.6 * il
-                        ys = [float(l.find("point").get("y"))
-                              for l in st.findall("lines/line")]
+                        # the lines where the signature stands: on a tilted
+                        # scan they sit lower or higher than at the margin
+                        from app.ledger_heads import _line_y
+                        ys = _line_y(st, start + DIGIT_W_IL[1] * il / 2)
                         found.append(_signature_at(ink, start, ys, il, span=True)
                                      if il else None)
                     row.append(found if all(found) else None)
@@ -725,19 +783,30 @@ def _set_time(measure, beats: int, beat_type: int) -> None:
     attrs.insert(at, time)
 
 
-def _signature_starts(systems, found) -> dict[int, list[tuple[set, set]]]:
-    """Measure index (export shape: one per stack not CAUTIONARY) each
-    signature found opens, with its per-staff digits. A courtesy signature
-    after a system's last barline opens the next system's first bar, and
-    the reprint there (if any) adds its readings."""
+def _stack_bars(systems, measures) -> list[list[tuple[int, int]]]:
+    """Per system, per stack: (index of the measure the stack opens, the
+    measures it holds). A multirest the export wrote out bar by bar holds
+    its count; a CAUTIONARY stack holds none and opens the next bar."""
+    out, index = [], 0
+    for sy, line in zip(systems, _lines(measures)):
+        row = []
+        for group in _stack_measures(sy, line):
+            row.append((index, len(group)))
+            index += len(group)
+        out.append(row)
+    return out
+
+
+def _signature_starts(systems, found, measures) -> dict[int, list[tuple[set, set]]]:
+    """Measure index each signature found opens, with its per-staff
+    digits. A courtesy signature after a system's last barline opens the
+    next system's first bar, and the reprint there (if any) adds its
+    readings."""
     starts: dict[int, list[tuple[set, set]]] = {}
-    index = 0
-    for sy, row in zip(systems, found):
-        for (_, _, special), reading in zip(sy["stacks"], row):
+    for bars, row in zip(_stack_bars(systems, measures), found):
+        for (index, _), reading in zip(bars, row):
             if reading is not None:
                 starts.setdefault(index, []).extend(reading)
-            if special != "CAUTIONARY":
-                index += 1
     return starts
 
 
@@ -771,10 +840,11 @@ def _drop_signature_heads(systems, ink_rows, read_rows, measures) -> int:
     digit reads as a denominator and some staff's upper digit reads: on
     one staff an accidental and a head can pass for a signature's ink. Returns notes taken out."""
     dropped = 0
-    index = 0
-    for sy, row, read_row in zip(systems, ink_rows, read_rows):
+    for sy, bars, row, read_row in zip(systems, _stack_bars(systems, measures),
+                                       ink_rows, read_rows):
         il = sy["interline"]
-        for (left, _, special), found, read in zip(sy["stacks"], row, read_row):
+        for (left, _, special), (index, _), found, read in zip(sy["stacks"], bars,
+                                                               row, read_row):
             if special == "CAUTIONARY":
                 continue
             digits = (found is not None and read is not None and len(found) >= 2
@@ -782,7 +852,6 @@ def _drop_signature_heads(systems, ink_rows, read_rows, measures) -> int:
                       and any(up for up, _ in read))
             if digits and index < len(measures) and il:
                 dropped += _drop_heads_in(measures[index], left, [f[2] for f in found], il)
-            index += 1
     return dropped
 
 
@@ -849,19 +918,20 @@ def repair_times(omr_path: Path, result_path: Path) -> int:
     signature is found in the ink at a stack's start, on every staff of
     the system, and its digits read; the meter goes in only when the bars
     up to the next signature hold it (`_meter`). Needs the export's shape
-    (one measure per stack). Returns the meters written."""
+    (one measure per stack, a multirest written out or not). Returns the
+    meters written."""
     systems = page_systems(omr_path)
     tree = ET.parse(result_path)
     part = tree.getroot().find("part")
     if part is None:
         return 0
     measures = part.findall("measure")
-    if not _shape_matches(systems, _lines(measures)):
+    if not _shape_matches(systems, _lines(measures), written_out=True):
         return 0
     ink = _signature_ink(omr_path)
     read = _read_signatures(ink)
     dropped = _drop_signature_heads(systems, ink, read, measures)
-    starts = _signature_starts(systems, read)
+    starts = _signature_starts(systems, read, measures)
     in_force = _meters_in_force(measures)
     order = sorted(i for i in starts if i < len(measures))
     written = 0

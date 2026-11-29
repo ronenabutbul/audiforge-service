@@ -2166,6 +2166,46 @@ def test_unread_signature_digit_takes_the_reading_of_its_look_alikes():
     assert not grand_staff._same_digit(six, eight)
 
 
+def test_engraved_digit_is_read_by_its_shape():
+    """A music font's 6 reads as a 5 or as nothing in tesseract. A digit
+    that matches an engraved font's digit closely is that digit; a note
+    head or a percussion clef matches none."""
+    import numpy as np
+    from app import grand_staff
+    from app.time_digit_shapes import SHAPES
+
+    def shape(hexed):
+        bits = np.unpackbits(np.frombuffer(bytes.fromhex(hexed), np.uint8))
+        return np.kron(bits.reshape(24, 16), np.ones((3, 3), np.uint8)).astype(bool)
+
+    for digit, hexed in SHAPES:
+        assert grand_staff._font_digit(shape(hexed))[0] == (None if digit < 2 else digit)
+    head = np.zeros((72, 48), bool)
+    head[40:72, 0:40] = True
+    assert grand_staff._font_digit(head) == (None, False)
+    clef = np.zeros((72, 48), bool)
+    clef[:, 0:12] = clef[:, 36:48] = True
+    assert grand_staff._font_digit(clef) == (None, False)
+
+
+def test_signatures_on_a_tilted_page_are_found_and_read():
+    """Danzon page 1, last line: 4/4, then 6/8, then 4/4 before a rest of
+    11. The scan leans, so the staff lines stand lower at the margin than
+    under the signatures, and the 6 is cut by a staff line. Each one is
+    found on both staves and read."""
+    from app import grand_staff
+
+    omr = next((replay.RESULTS / "convert" / "Danzón Nº 2 - Piano").glob("*.omr"))
+    line = grand_staff.time_signatures_on_page(omr)[4]
+    assert line[0] == [({4}, {4}), ({4}, {4})], line[0]
+    assert line[1] == [({6}, {8}), ({6}, {8})], line[1]
+    assert line[2] == [({4}, {4}), ({4}, {4})], line[2]
+    assert line[3] is None
+    # page 8: a 9 over 8 at bar 278; only a 0 comes close to the 9
+    nine = grand_staff.time_signatures_on_page(omr)[43][1]
+    assert nine == [({9}, {8}), ({9}, {8})], nine
+
+
 def test_heads_read_in_a_time_signature_are_taken_out():
     """A mid-piece 6/8 Audiveris did not recognise: it read the digits'
     loops as a half-note chord at the bar's start. The chord inside the

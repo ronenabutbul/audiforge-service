@@ -44,7 +44,7 @@ All from `local_bench/`.
 
 | What | Command | Time |
 |---|---|---|
-| Unit tests (118 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
+| Unit tests (120 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
 | Replay, server path against bench path | `.venv-homr/bin/python ../tests/replay.py --out <dir> [--pieces "<name>"]` | 25 min for 27 pieces |
 | Re-finish one part from cached engine output | `.venv-homr/bin/python refinish.py "<piece>" <out dir>` | 1-4 min |
 | Conductor score from cached engine output | `.venv-homr/bin/python partitura.py "results/convert/<piece>" <out.musicxml>` | 150 s for Abba |
@@ -125,10 +125,19 @@ Danzon:
   the export wrote as empty bars, and the edge of a stacked 6/8 in a
   system header counted as a barline. Render:
   `~/Downloads/converted/danzon-piano-bar-count/`.
-- Still wrong there: bars 20 and 280 show a second 4/4 and a "1" over a
-  plain whole rest; bars 278-279 should be 9/8 then 3/4 (we print 3/4 one
-  bar late and no 9/8); "Poco piu mosso" reads "Poco mosso J :"; ottava
-  lines are not drawn; slurs run too long on pages 2 and 8.
+- Time signatures FIXED (fourth session, 2026-11-29): 6/8 at 20, the
+  6/8 - 4/4 pairs at 199-202, 6/8 - 7/8 - 4/4 at 233 and 245, 3/4 at 253,
+  9/8 then 3/4 at 278-279. Three causes: the page-signature step was
+  skipped because one multirest is written out bar by bar; staff-line
+  heights were taken at the margin, wrong on a leaning scan; tesseract
+  reads this font's 6 as 5 or nothing. Digits are now matched against
+  three music fonts first (`grand_staff._font_digit`, shapes in
+  `app/time_digit_shapes.py`, made by `make_time_digit_shapes.py`).
+  Render: `~/Downloads/converted/danzon-piano-time-signatures/`.
+- Still wrong there: a "1" is drawn over single whole-bar rests (20-22,
+  199-202, 281) and bar 281 repeats the q=172 tempo of 280; "Poco piu
+  mosso" reads "Poco mosso J :"; ottava lines are not drawn; slurs run
+  too long on pages 2 and 8.
 - Voice timing changed 10 bars (113, 115, 117, 167, 171, 175, 340, 344,
   365, 376); 113, 115, 117, 340, 344 looked at, the rest not.
 - "dedicado a..." and "transcribed by..." not written; bar 355 unconfirmed.
@@ -177,7 +186,9 @@ Questions waiting for Ronen:
 
 ## Suggested order
 
-1. Danzon's time signatures at 20, 278-280 and the stray "1" rests.
+1. The "?" bars in Abba Viola and Timpani (MS): a printed tied whole
+   note at a line's end comes back as a "?" rest. Then the "1" over
+   single-bar rests in Danzon.
 2. Shem Tov page 4 misreads, starting with the lost clef change (115-116).
 3. Counts over repeat-bar signs; copyright footers.
 4. A device check of the multirest marker and credits in the app.
