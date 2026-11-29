@@ -1,0 +1,147 @@
+# Handoff: PDF to MusicXML conversion
+
+Written 2026-11-29. This is the state of the conversion work when it moved to
+one account. The chat that did the work up to here is closed; this file and
+the git history replace it. Read `HANDOFF-drum-ink.md` and
+`BRIEF-competitor-gaps.md` after this.
+
+## Goal
+
+Ronen's goal: "100% convert for all musical instruments and partitura". A PDF
+becomes MusicXML with no external model, and the result is judged by a render
+of it next to the original page, not by a score alone.
+
+## Where the code is
+
+- Repo `audiforge-service`, branch `integrate`. It is pushed to GitHub as a
+  backup branch. It is 23 or more commits ahead of `main` and is NOT merged
+  into `main` and NOT deployed.
+- Every `wip/*` branch is merged into `integrate`. The old worktrees are gone.
+- `audio_spike/` (song audio to score) is a different workstream. It is
+  untracked, 8.2 GB, and exists only on this Mac. Do not `git add` it whole.
+- Untracked and meant to stay until Ronen decides: `local_bench/competitor/`.
+
+## Rules Ronen set
+
+- Show renders, not scores. Things he must look at go in
+  `~/Downloads/converted/<folder>`. Scratch under `/private/tmp` gets wiped.
+- Never guess. Look at the page crop before and after a fix.
+- No server deploy, no store build, no merge to `main` without his explicit
+  go. One go covers only what was asked.
+- Never run Audiveris and Ollama together. Check `pgrep ollama` first. When
+  only post-processing changed, do not run engines at all (see below).
+- Always `.venv-homr/bin/python` inside `local_bench`. Never call
+  `anchor_spans`.
+- Hyphens only, never em dashes, in anything written.
+- Keep `~/Downloads/converted/compare-gemma-vs-gemini/` untouched.
+- Each subagent gets a named model: Haiku for lookups, Sonnet for mechanical
+  work, Opus for implementation, the strongest only to manage or for hard
+  diagnosis.
+
+## Commands
+
+All from `local_bench/`.
+
+| What | Command | Time |
+|---|---|---|
+| Unit tests (101 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
+| Replay, server path against bench path | `.venv-homr/bin/python ../tests/replay.py --out <dir> [--pieces "<name>"]` | 25 min for 27 pieces |
+| Re-finish one part from cached engine output | `.venv-homr/bin/python refinish.py "<piece>" <out dir>` | 1-4 min |
+| Conductor score from cached engine output | `.venv-homr/bin/python partitura.py "results/convert/<piece>" <out.musicxml>` | 150 s for Abba |
+| Side-by-side pages | `./compare_pages.sh "<original pdf>" "<result musicxml>" <out dir>` | 1 min |
+| Text check, gives a percentage | `.venv-homr/bin/python text_score.py <result.musicxml> "text_refs/<piece>.json"` | instant |
+
+`refinish.py` and `partitura.py` read `results/convert/<piece>/` and start no
+engine, so they are safe while Ollama runs.
+
+## What is done (all on `integrate`)
+
+- Piano (Shem Tov Levi - Electric Piano): left hand on page 4 by pairing bars
+  hand by hand with homr (`app/cross_staff.py::_pair_bars`), half-read staves
+  replaced, low E in bar 225, repeat-bar signs in 217-224
+  (`app/grand_staff.py::name_repeat_staff`).
+- Header and footer text for single parts (`app/fix_titles.py`): title,
+  subtitle, composer, arranger, date, rights, part name, into `work-title`,
+  `creator`, `rights` and typed `<credit>`s. Lines stacked on one side go in
+  ONE credit, and several copyright lines go in ONE `rights`, because
+  MuseScore draws separate ones on top of each other or drops them.
+- Conductor scores (`local_bench/partitura.py`): the same header reader on
+  the first music page, dynamics found in the ink using the book's own glyphs
+  as exemplars, in-system instrument cues, page margins taken per page.
+- `graft_numbered` no longer crashes when the Audiveris export has more bars
+  than the page.
+
+Numbers:
+
+| Piece | Text check |
+|---|---|
+| Shem Tov Levi - Electric Piano | 83% (was 33%) |
+| Avihu Medina - Drum Set | 100% (was 67%) |
+| Abba Gold - Conductor, page 1 | 98% (was 9%) |
+
+Time per page on this Mac is about 40-55 s (Avihu 43, Shem Tov 41-43, Abba
+53). Engine times in that figure come from old logs, not a fresh run. The
+finishing stage is the largest share for single parts, 20-27 s per page.
+
+Verified starting point: on 2026-11-29 the full replay ran on `integrate`
+(27 pieces, 0 where the server path differs from the bench path, no step
+failed) and the 101 unit tests pass.
+
+Renders: `~/Downloads/converted/abba-conductor-text/` and
+`~/Downloads/converted/shemtov-piano-compare/`.
+
+## Open list
+
+Piano, Shem Tov:
+- Bars 129-130 left hand (homr's durations do not fit the bar), bar 129 right
+  hand, bars 58-59 right-hand rests.
+- "rit." at bar 226 missing; "a tempo" one bar late; an "8" count drawn over
+  a repeat-bar sign.
+- Bars 1-4 are four single rest bars; the page prints one 4-bar multirest.
+- Part name "Electric Piano" becomes "Piano" after the first system.
+- Copyright footer not read (OCR reads disagree). Same on Danzón.
+- Pages 2-7 were fixed where faults were seen, not checked bar by bar.
+
+Abba conductor:
+- Page 6 puts bars 61, 62 and 63 each on its own line. Older than the text
+  work. Bar 62 sums to 504 where its neighbours sum to 576; start there.
+- "Shaker (Maracas ad lib.)" not read (smudged print). Short or long cues
+  missed: "W.W.", "T.T.", "+Crn./Trp.", "Susp. Cymb. (soft mallets)", one
+  long line on sheet 14.
+- Arranger line drawn lower than printed, subtitle centred instead of left,
+  recording notice and publisher lines not written.
+- Dynamics are found only for kinds Audiveris read well once in the same
+  book. Checked by eye on 12 of 14 sheets; cue placement checked on pages 1
+  and 6 only.
+- From the brief: bar 4 top staff chord tied from bar 3, shaker beaming
+  4+4+4+4, stray mark in drumset bar 1.
+
+Other pieces:
+- Adele - Trumpet 1 and Bacchanale - Piano: the Audiveris export has more
+  bars than the page (103 against 82, 179 against 120), so marks placed by
+  bar number are skipped. The crash is fixed, the cause is not.
+- Danzón: "dedicado a..." and "transcribed by..." not written; bar 355
+  unconfirmed. Arik Einstein bar 63 bass note unchecked.
+- Small OCR flaws: "nare Drum", "Bb".
+- California Dreamin': arranger name is cut off in the scan itself.
+- The app's own viewer has not been checked for how it draws the credits.
+
+Server:
+- Railway picks Audiveris over homr because it reads only the first
+  `<attributes>`. Diagnosed, not fixed.
+- Nothing from `integrate` is deployed.
+
+Questions waiting for Ronen:
+- When to merge `integrate` into `main` and deploy.
+- What to do with `audio_spike/` (8.2 GB, uncommitted).
+- Older: the "$60 a month" figure in `syncsheet-server/app/routers/admin.py`,
+  the account-job conversion design, the app's 6-minute wait.
+
+## Suggested order
+
+1. Abba page 6 line breaks (bar 62 duration).
+2. Piano bars 129-130 and 58-59, then "rit." and "a tempo".
+3. Multirest at the start of Shem Tov, and the part name.
+4. Copyright footers that OCR cannot agree on.
+5. The Adele and Bacchanale bar numbering.
+6. Full replay, renders for Ronen, then ask about `main` and deploy.
