@@ -2696,6 +2696,121 @@ def test_score_direction_offsets_use_the_parts_own_divisions():
     assert offsets == [["144"], ["12", None, "8"]], offsets
 
 
+def _ledger_head_ink(heads: list[tuple[int, bool]]):
+    """A grand staff (tops at 50 and 250, interline 18) with half notes
+    (x, flat) hanging under the third ledger line below the lower staff:
+    G1 in the bass clef, the stem up, a flat drawn left of the head."""
+    import cv2
+    import numpy as np
+    ink = np.full((420, 1000), 255, np.uint8)
+    for top in (50, 250):
+        for k in range(5):
+            ink[top + 18 * k - 1:top + 18 * k + 1, 100:900] = 0
+    for cx, flat in heads:
+        for y in (340, 358, 376):
+            ink[y - 1:y + 2, cx - 15:cx + 15] = 0
+        cv2.ellipse(ink, (cx, 385), (11, 8), -20, 0, 360, 0, 3)
+        ink[330:386, cx + 9:cx + 12] = 0
+        if flat:
+            sx = cx - 30
+            ink[350:392, sx:sx + 3] = 0
+            cv2.fillPoly(ink, [np.array([(sx, 372), (sx + 12, 376), (sx + 12, 382), (sx, 392)])], 0)
+            ink[378:385, sx + 4:sx + 9] = 255
+    return ink
+
+
+def _ledger_head_case(name: str, heads: list[tuple[int, bool]], beats: int, lower: str = ""):
+    from app import ledger_heads
+    staves = "".join(
+        f'<staff id="{sid}" left="100" right="900"><lines>'
+        + "".join(f'<line><point x="100" y="{top + 18 * k}"/><point x="900" y="{top + 18 * k}"/></line>'
+                  for k in range(5))
+        + "</lines></staff>" for sid, top in ((1, 50), (2, 250)))
+    system = ('<system id="1"><stack left="100" right="900"/><part>' + staves
+              + '<measure id="1"><head-chords></head-chords></measure></part>'
+              + "<sig><inters></inters><relations></relations></sig></system>")
+    omr = _project(scratch("omr") / f"{name}.omr", [system], _ledger_head_ink(heads))
+    head = ("<attributes><divisions>4</divisions><key><fifths>-1</fifths></key>"
+            f"<time><beats>{beats}</beats><beat-type>4</beat-type></time><staves>2</staves>"
+            '<clef number="1"><sign>G</sign><line>2</line></clef>'
+            '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>')
+    upper = (f'<note default-x="50"><pitch><step>C</step><octave>5</octave></pitch>'
+             f"<duration>{4 * beats}</duration><voice>1</voice><staff>1</staff></note>")
+    path = write(f"{name}.musicxml", score([head + upper + lower]))
+    return ledger_heads.write_ledger_heads(path, omr), path
+
+
+def test_void_head_on_ledger_lines_is_read_into_an_empty_staff():
+    """A half note hanging under the third ledger line below the bass staff,
+    a flat before it, that Audiveris holds no head for: the empty lower
+    staff of the 2/4 bar takes G-flat 1, a half note. In a 4/4 bar the one
+    half note does not fill the bar and nothing is written."""
+    written, path = _ledger_head_case("ledger-head", [(400, True)], beats=2)
+    assert written == 1
+    assert _pitches(path) == [["C5/1", "G-11/2"]]
+    lower = [n for n in ET.parse(path).getroot().iter("note") if n.findtext("staff") == "2"][0]
+    assert (lower.findtext("type"), lower.findtext("duration")) == ("half", "8")
+    written, path = _ledger_head_case("ledger-head-short", [(400, True)], beats=4)
+    assert written == 0 and _pitches(path) == [["C5/1"]]
+
+
+def test_staff_read_in_part_is_completed_from_ledger_heads():
+    """Two half notes under the ledger lines; the export holds the first,
+    pitched and placed as printed. The second is added after it; a staff
+    holding a note no head explains is left alone."""
+    first = ('<backup><duration>16</duration></backup><note default-x="104"><pitch><step>G</step>'
+             "<octave>1</octave></pitch><duration>8</duration><voice>5</voice><type>half</type>"
+             "<staff>2</staff></note>")
+    heads = [(300, False), (600, False)]
+    written, path = _ledger_head_case("ledger-part", heads, beats=4, lower=first)
+    assert written == 1
+    assert _pitches(path) == [["C5/1", "G1/2", "G1/2"]]
+    other = first.replace("<step>G</step>", "<step>A</step>")
+    written, path = _ledger_head_case("ledger-part-other", heads, beats=4, lower=other)
+    assert written == 0 and _pitches(path) == [["C5/1", "A1/2"]]
+
+
+def _onsets(path: Path) -> list[tuple[str, int]]:
+    out, now, last = [], 0, 0
+    for el in ET.parse(path).getroot().find("part/measure"):
+        if el.tag == "note":
+            start = last if el.find("chord") is not None else now
+            out.append((el.findtext("pitch/step") + el.findtext("pitch/octave"), start))
+            if el.find("chord") is None:
+                last, now = now, now + int(el.findtext("duration"))
+        elif el.tag == "backup":
+            now -= int(el.findtext("duration"))
+        elif el.tag == "forward":
+            now += int(el.findtext("duration"))
+    return out
+
+
+def test_voice_placed_against_the_print_is_moved_to_its_beat():
+    """A 2/4 bar: a chord on beat 1, then a quarter printed over the first
+    note of a beamed group on beat 2. The export put the quarter at the
+    bar's end and the beamed group on beat 1; both move to beat 2, where
+    they are printed. A bar whose times agree with the print is left
+    alone."""
+    from app import voice_timing
+    head = one_attributes(8, 2, 4)
+    pitched = lambda step, octave, d, x, voice, chord=False: (
+        f'<note default-x="{x}">{"<chord/>" if chord else ""}<pitch><step>{step}</step>'
+        f"<octave>{octave}</octave></pitch><duration>{d}</duration><voice>{voice}</voice></note>")
+    bar = (pitched("C", 4, 8, 100, 1) + pitched("A", 4, 8, 100, 1, chord=True)
+           + backup(8) + forward(16, 2) + pitched("E", 5, 8, 161, 2)
+           + backup(24) + pitched("B", 4, 2, 161, 5) + pitched("C", 5, 2, 196, 5)
+           + pitched("A", 4, 4, 229, 5))
+    path = write("retime.musicxml", score([head + bar]))
+    assert voice_timing.retime_voices(path) == 2
+    assert _onsets(path) == [("C4", 0), ("A4", 0), ("E5", 8), ("B4", 8), ("C5", 10), ("A4", 12)]
+    assert voice_timing.retime_voices(path) == 0
+    right = (pitched("C", 4, 8, 100, 1) + pitched("E", 5, 8, 161, 1)
+             + backup(16) + pitched("C", 3, 16, 100, 5))
+    path = write("retime-right.musicxml", score([head + right]))
+    before = path.read_text()
+    assert voice_timing.retime_voices(path) == 0 and path.read_text() == before
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()

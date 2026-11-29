@@ -649,6 +649,12 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path,
         steps.note("page_meters", meters, f"{meters} meter change(s) read off the page"
                    if meters else None)
         steps.run("doubled bar rests", grand_staff.drop_doubled_bar_rests, result, default=0)
+        # after the meters: a bar's length and the heads Audiveris read in
+        # its time signature's digits are right only from here
+        from app import ledger_heads
+        steps.run("ledger-line heads", ledger_heads.write_ledger_heads, result, omr, default=0)
+        from app import voice_timing
+        steps.run("voice timing", voice_timing.retime_voices, result, default=0)
         added, dropped = steps.run("system-end bars", grand_staff.repair_bars, omr, result,
                                    default=(0, 0))
         steps.note("system_end_bars", [added, dropped], f"system ends: {added} lost "
