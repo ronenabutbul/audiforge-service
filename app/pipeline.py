@@ -752,6 +752,10 @@ def _repair_structure(steps: _Steps, work: Path, result: Path, aud: Path,
         from app import cross_staff
         steps.run("slash-bar staves from homr", cross_staff.fill_empty_staves_from_homr,
                   result, homr, default=0)
+    from app import rhythm_slashes
+    rhythm = steps.run("rhythm slashes", rhythm_slashes.place, omr, result, default=0)
+    steps.note("rhythm_slashes", rhythm, f"{rhythm} bars of stemmed rhythm slashes placed "
+               "from the page")
     from app import lead_chords
     chords = steps.run("chord names", lead_chords.place, omr, result, hbars, default=0)
     steps.note("chord_names", chords, f"{chords} chord names placed from the page")
@@ -809,6 +813,10 @@ def finish(work: Path, homr: Path | None, audiveris: Path | None, result: Path,
         steps.run("empty bars from project", cross_staff.write_empty_bars_from_project,
                   result, omr, default=0)
         steps.run("ledger-line dots", cross_staff.drop_ledger_dots, result, omr, default=0)
+        from app import ledger_heads
+        steps.note("ledger_heads", steps.run("heads on ledger lines",
+                                             ledger_heads.fix_ledger_heads, result, omr,
+                                             default=0))
         steps.run("8va brackets", cross_staff.place_ottavas, result, omr, default=0)
         steps.run("misread clefs", cross_staff.drop_misread_baritone_clefs, result, default=0)
         steps.run("empty staves from homr", cross_staff.fill_empty_staves_from_homr,
