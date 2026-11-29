@@ -44,7 +44,7 @@ All from `local_bench/`.
 
 | What | Command | Time |
 |---|---|---|
-| Unit tests (101 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
+| Unit tests (114 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
 | Replay, server path against bench path | `.venv-homr/bin/python ../tests/replay.py --out <dir> [--pieces "<name>"]` | 25 min for 27 pieces |
 | Re-finish one part from cached engine output | `.venv-homr/bin/python refinish.py "<piece>" <out dir>` | 1-4 min |
 | Conductor score from cached engine output | `.venv-homr/bin/python partitura.py "results/convert/<piece>" <out.musicxml>` | 150 s for Abba |
@@ -92,39 +92,64 @@ Renders: `~/Downloads/converted/abba-conductor-text/` and
 
 ## Open list
 
+Updated 2026-11-29, end of the second session. Fixed that day and merged
+into `integrate` (114 unit tests pass, replay 27 pieces 0 differing, 0 failed
+steps): Abba page 6 line breaks (drumset direction offsets were written in
+the band's divisions), Shem Tov "rit." at 226, "a tempo", the 4-bar
+multirest, the part name, bars 58-59, 129-130 and 138, heads on ledger
+lines, the Adele/Bacchanale bar-number mapping. Renders:
+`~/Downloads/converted/abba-conductor-page6/`,
+`shemtov-piano-2026-11-29/`, `danzon-piano-2026-11-29/`.
+
+New modules: `app/rhythm_slashes.py` (stemmed slashes), `app/ledger_heads.py`
+(a misplaced head moved onto its ledger line), `app/void_ledger_heads.py`
+(void heads Audiveris holds no head for), `app/voice_timing.py` (a voice
+block moved to its printed beat), `page_words.place_dashed_terms`.
+`postprocess.app_compat` no longer strips `<multiple-rest>`: the app's
+Verovio viewer reads it as a display hint. Not tested on a device.
+
 Piano, Shem Tov:
-- Bars 129-130 left hand (homr's durations do not fit the bar), bar 129 right
-  hand, bars 58-59 right-hand rests.
-- "rit." at bar 226 missing; "a tempo" one bar late; an "8" count drawn over
-  a repeat-bar sign.
-- Bars 1-4 are four single rest bars; the page prints one 4-bar multirest.
-- Part name "Electric Piano" becomes "Piano" after the first system.
-- Copyright footer not read (OCR reads disagree). Same on Danzón.
-- Pages 2-7 were fixed where faults were seen, not checked bar by bar.
+- Page 4, engine misreads with no rule found yet: 110, 112, 115-116 (clef
+  change lost), 122, 131, 133, 134, 140, 141. Bar 143 voice order.
+- Bar 93: plain and stemmed slashes mixed, left as rests.
+- The "8" and "4" counts over repeat-bar signs (bars 219, 223) not written.
+- Copyright footer not read: the hand font's R reads as "2aF1 Kkauz" and
+  notes cross the line. Same on Danzon.
+- Pages 1-3 and 5-7 not checked bar by bar.
+
+Danzon:
+- The result holds bars the page does not print: numbering runs 17 ahead
+  by page 3 and 38 ahead by page 9, with a 3-bar and an 8-bar multirest
+  (ours 122, 347) where the page has none. Older than this session; the
+  kept multirest marker only makes it visible.
+- Voice timing changed 10 bars (113, 115, 117, 167, 171, 175, 340, 344,
+  365, 376); 113, 115, 117, 340, 344 looked at, the rest not.
+- "dedicado a..." and "transcribed by..." not written; bar 355 unconfirmed.
 
 Abba conductor:
-- Page 6 puts bars 61, 62 and 63 each on its own line. Older than the text
-  work. Bar 62 sums to 504 where its neighbours sum to 576; start there.
 - "Shaker (Maracas ad lib.)" not read (smudged print). Short or long cues
   missed: "W.W.", "T.T.", "+Crn./Trp.", "Susp. Cymb. (soft mallets)", one
   long line on sheet 14.
 - Arranger line drawn lower than printed, subtitle centred instead of left,
   recording notice and publisher lines not written.
 - Dynamics are found only for kinds Audiveris read well once in the same
-  book. Checked by eye on 12 of 14 sheets; cue placement checked on pages 1
-  and 6 only.
+  book. Checked by eye on 12 of 14 sheets; cue placement on pages 1 and 6.
 - From the brief: bar 4 top staff chord tied from bar 3, shaker beaming
   4+4+4+4, stray mark in drumset bar 1.
+- Drumset: 13 bars whose values do not add up (83, 90, 101, 117, 138, 139,
+  143, 145, 147, 169-172).
 
 Other pieces:
-- Adele - Trumpet 1 and Bacchanale - Piano: the Audiveris export has more
-  bars than the page (103 against 82, 179 against 120), so marks placed by
-  bar number are skipped. The crash is fixed, the cause is not.
-- Danzón: "dedicado a..." and "transcribed by..." not written; bar 355
-  unconfirmed. Arik Einstein bar 63 bass note unchecked.
-- Small OCR flaws: "nare Drum", "Bb".
-- California Dreamin': arranger name is cut off in the scan itself.
-- The app's own viewer has not been checked for how it draws the credits.
+- Adele - Trumpet 1: bar 85 key change one bar late, bars 96-102 single
+  rests where the page prints an 8-bar multirest; the export's second part
+  ("Voice") is ignored. Bacchanale: composer and arranger lines overprint,
+  "oboe cadenm".
+- Take Five: page 1 renders badly in MuseScore (long beams across bars).
+  Not looked into.
+- Arik Einstein bar 63 bass note unchecked. Small OCR flaws: "nare Drum",
+  "Bb". California Dreamin': arranger name is cut off in the scan itself.
+- The app's own viewer has not been checked for credits, multirests or the
+  part name.
 
 Server:
 - Railway picks Audiveris over homr because it reads only the first
@@ -139,9 +164,8 @@ Questions waiting for Ronen:
 
 ## Suggested order
 
-1. Abba page 6 line breaks (bar 62 duration).
-2. Piano bars 129-130 and 58-59, then "rit." and "a tempo".
-3. Multirest at the start of Shem Tov, and the part name.
-4. Copyright footers that OCR cannot agree on.
-5. The Adele and Bacchanale bar numbering.
-6. Full replay, renders for Ronen, then ask about `main` and deploy.
+1. Danzon's extra bars (find which step invents them).
+2. Shem Tov page 4 misreads, starting with the lost clef change (115-116).
+3. Counts over repeat-bar signs; copyright footers.
+4. A device check of the multirest marker and credits in the app.
+5. Ask about `main` and deploy.
