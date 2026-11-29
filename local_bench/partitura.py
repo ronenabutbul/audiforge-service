@@ -2159,6 +2159,28 @@ def _direction(measure_el: ET.Element, placement: str, staff_no: int | None, off
     return dtype
 
 
+def _offsets_in_own_divisions(score: ET.Element) -> None:
+    """`_direction` writes every offset in DIVISIONS, but a percussion part
+    comes from the drum writer and counts in its own. Left alone, a dynamic
+    in the drumset lands many beats past its bar and the renderer stretches
+    the bar to reach it (Abba bar 62, alone on its line)."""
+    for part in score.findall("part"):
+        own = DIVISIONS
+        for m in part.findall("measure"):
+            own = int(m.findtext("attributes/divisions") or own)
+            if own == DIVISIONS:
+                continue
+            for d in m.findall("direction"):
+                o = d.find("offset")
+                if o is None:
+                    continue
+                value = round(Fraction(int(o.text) * own, DIVISIONS))
+                if value:
+                    o.text = str(value)
+                else:
+                    d.remove(o)
+
+
 def _distinct_heads(heads: list[Head]) -> list[Head]:
     """The chord's heads with one head per pitch. Two heads on one pitch
     in a chord is a misreading (one head found twice, or a unison of two
@@ -3349,6 +3371,7 @@ def convert(work: Path, out: Path) -> dict:
     print("  placed from the page: " + ", ".join(f"{v} {k}" for k, v in placed.items()), flush=True)
     stats["placed"] = placed
 
+    _offsets_in_own_divisions(score)
     _score_layout(score, systems, pages)
     out.parent.mkdir(parents=True, exist_ok=True)
     ET.indent(score)

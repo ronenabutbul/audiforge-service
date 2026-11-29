@@ -2678,6 +2678,24 @@ def test_first_page_of_music_is_found_by_its_ink():
     assert p.first_music_page(folder, [], {}) is None
 
 
+def test_score_direction_offsets_use_the_parts_own_divisions():
+    """A dynamic in a percussion part must not land past its bar: the drum
+    writer counts 4 to the quarter, the score path 48 (Abba bar 62)."""
+    p = _partitura()
+    score = ET.fromstring(
+        "<score-partwise>"
+        "<part id='P1'><measure number='1'><attributes><divisions>48</divisions></attributes>"
+        "<direction><direction-type/><offset>144</offset></direction></measure></part>"
+        "<part id='P2'><measure number='1'><attributes><divisions>4</divisions></attributes>"
+        "<direction><direction-type/><offset>144</offset></direction>"
+        "<direction><direction-type/><offset>5</offset></direction></measure>"
+        "<measure number='2'><direction><direction-type/><offset>96</offset></direction></measure>"
+        "</part></score-partwise>")
+    p._offsets_in_own_divisions(score)
+    offsets = [[d.findtext("offset") for d in part.iter("direction")] for part in score.findall("part")]
+    assert offsets == [["144"], ["12", None, "8"]], offsets
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()
