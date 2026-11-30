@@ -2770,6 +2770,31 @@ def _header_score(tmp: Path) -> Path:
     return path
 
 
+def test_page_numbers_the_engine_filed_as_rights_are_dropped():
+    """Danzon: the engine wrote "- 5 -", "~ 6" and the publisher's town as
+    `rights`. Only a copyright notice is one, and the page's own reading
+    of it replaces the engine's."""
+    from app import fix_titles
+    from app.fix_titles import PageLine
+
+    def rights_after(lines, name):
+        path = _header_score(scratch(name))
+        text = path.read_text(encoding="utf-8").replace(
+            "<encoding>", "<rights>Eindhoven, The Netheziands</rights><rights>- 5 -</rights>"
+            "<rights>(c) 1998 Peer</rights><encoding>")
+        path.write_text(text, encoding="utf-8")
+        fix_titles.apply_page_text(path, lines, (2480, 3509))
+        ident = ET.parse(path).getroot().find("identification")
+        return [r.text for r in ident.findall("rights")]
+
+    title = PageLine("Danzon no. 2", (1012, 135, 1538, 199), "title", "center")
+    # nothing read from the page: the engine's notice stays, the rest goes
+    assert rights_after([title], "rights-engine") == ["(c) 1998 Peer"]
+    # the page's notice was read: it is the only one
+    read = PageLine("© Copyright 1998, 2009 by Peer", (1455, 3357, 2308, 3395), "rights", "right")
+    assert rights_after([title, read], "rights-page") == ["© Copyright 1998, 2009 by Peer"]
+
+
 def test_page_text_goes_to_the_fields_notation_programs_read():
     from app import fix_titles
     from app.fix_titles import PageLine

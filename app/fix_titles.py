@@ -1022,6 +1022,13 @@ def apply_page_text(result_path: Path, lines: list[PageLine],
                 rights = ET.Element("rights")
                 rights.text = line.text
                 new_rights.append(rights)
+    # The engine files every line it finds at a page's foot as `rights`:
+    # page numbers ("- 5 -"), the publisher's address. Only a line that
+    # reads as a copyright notice stays, and none once the page's own
+    # notice was read here.
+    for old in identification.findall("rights"):
+        if new_rights or not _RIGHTS_RE.search(old.text or ""):
+            identification.remove(old)
     # MusicXML order: creator*, rights*, encoding, ...
     children = list(identification)
     at = len([c for c in children if c.tag == "creator"])
