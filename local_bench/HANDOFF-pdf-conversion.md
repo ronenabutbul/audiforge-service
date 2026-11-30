@@ -115,7 +115,13 @@ Piano, Shem Tov:
   both readings stand on the same lines. Render:
   `~/Downloads/converted/shemtov-piano-clef-change/`.
 - Page 4, engine misreads with no rule found yet: 110, 112, 122, 131,
-  133, 134, 140, 141. Bar 143 voice order.
+  133, 134, 140, 141. Bar 143 voice order. Checked in the fourth
+  session: in 110, 122, 131, 133, 134 and 140 the two engines disagree
+  and neither matches the page (110 and 122 print Eb-G-Bb as one dotted
+  half chord; ours has two notes or a six-note cluster, homr has the
+  three pitches with mixed lengths), so there is nothing to take from
+  either without guessing. 112 and 141 differ only by a dot and the
+  octave order of a chord.
 - Bar 93: plain and stemmed slashes mixed, left as rests.
 - The "8" and "4" counts over repeat-bar signs (bars 219, 223) not written.
 - Copyright footer not read: the hand font's R reads as "2aF1 Kkauz" and
@@ -206,7 +212,10 @@ Other pieces:
 
 Server:
 - Railway picks Audiveris over homr because it reads only the first
-  `<attributes>`. Diagnosed, not fixed.
+  `<attributes>`. That code (`_select_engine`, `_rhythm_score`) is on
+  `main` only: on `integrate` the service calls the shared
+  `pipeline.finish`, and the replay shows server == bench on 27 pieces.
+  So the bug goes away with the deploy; nothing more to fix here.
 - Nothing from `integrate` is deployed.
 
 Questions waiting for Ronen:
