@@ -412,6 +412,13 @@ Sixth session additions (2026-11-30, later):
     old rule put back by luck (it inserted 2 on a deficit of 1). No
     other piece changed. Running the step after the H-bar step instead
     was tried and is worse.
+    The lost bar, looked at on the page (sheet 3, bars 102-118): the
+    page prints bar 102, a 2-bar rest, two 5-bar rests, then a 2/4 bar
+    with a "1" bar rest and a C bar with a "1" bar rest (14 silent
+    bars). The output has 13: an empty bar 103 the page does not print
+    before the 2-bar rest, and only one of the two single-bar rests
+    round the 2/4 change. OPEN: the 2/4 bar is dropped by the notes'
+    engine; the old insert hid it without putting it in the right place.
   Baseline: `replay18`.
 - Tests: 137.
 
