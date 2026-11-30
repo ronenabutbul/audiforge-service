@@ -1751,6 +1751,19 @@ def test_dashed_line_without_its_8_or_its_hook_is_no_8va():
         assert _pitches(path) == [["E4/2", "F5/1", "A5/1", "C5/2"]], name
 
 
+def test_misread_bracket_label_goes_where_the_bracket_stands():
+    """Danzon: the small italic 8va read as "8m", "(8m)", "(80a)" stayed as
+    words in the bar that carries the bracket. Other words stay."""
+    from app import cross_staff
+    measure = ET.fromstring(
+        "<measure number='1'>"
+        + "".join(f"<direction><direction-type><words>{w}</words></direction-type></direction>"
+                  for w in ("8m", "(8m)", "(80a)", "8va", "15ma", "dim.", "1.", "2x", "a 2", "8"))
+        + "</measure>")
+    cross_staff._drop_ottava_words([measure])
+    assert [w.text for w in measure.iter("words")] == ["dim.", "1.", "2x", "a 2", "8"]
+
+
 def test_octave_shift_the_export_wrote_itself_is_dropped():
     """Danzon bar 112: the export wrote an "8" bracket under one note where
     the page prints none, and moved no note for it. Brackets are read from

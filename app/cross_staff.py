@@ -1296,6 +1296,9 @@ def _upper_voice_for_cross_staff_runs(measure, left: float, tenth: float,
 
 
 _OTTAVA_TEXT = re.compile(r"\s*8\s*v?a\.?\s*", re.I)
+# The engine's reading of a bracket's own label, in a bar that carries the
+# bracket: "8m", "(8m)", "(80a)" for the small italic 8va of Danzon.
+_OTTAVA_MISREAD = re.compile(r"\s*\(?\s*(?:8\d?|1\d)\s*[a-z]{1,2}\s*\)?\.?\s*", re.I)
 
 
 def _drop_ottava_credits(root, pages: set[str]) -> None:
@@ -1313,7 +1316,8 @@ def _drop_ottava_words(measures) -> None:
     for measure in measures:
         for direction in list(measure.findall("direction")):
             words = [w.text or "" for w in direction.iter("words")]
-            if words and all(_OTTAVA_TEXT.fullmatch(w) for w in words):
+            if words and all(_OTTAVA_TEXT.fullmatch(w) or _OTTAVA_MISREAD.fullmatch(w)
+                             for w in words):
                 measure.remove(direction)
 
 

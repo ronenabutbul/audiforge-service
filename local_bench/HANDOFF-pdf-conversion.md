@@ -304,6 +304,19 @@ Still seen in the app view, not fixed:
   now all dropped in piano parts, since brackets are read from the ink.
   Bar 139 carried each tie twice; a doubled tie is written once.
 
+Sixth session additions (2026-11-30, later):
+- Copyright: the engine files every line at a page's foot as `rights`
+  (Danzon had "- 5 -", "~ 6", the publisher's town). `apply_page_text`
+  now keeps only lines that read as a copyright notice, and none of the
+  engine's once the page's own notice was read. Danzon carries its two
+  printed lines and nothing else. Shem Tov's footer is NOT read: hand
+  lettering with notes drawn across it, tesseract gives "CoPyeiGHTs Ari
+  ie 2018"; no rule found, the file has no rights line.
+- Danzon words "8m", "(8m)", "(80a)" in a bar that carries the bracket
+  are dropped (`_OTTAVA_MISREAD`). Left: "17a" at bar 178 (the bracket
+  starts at 179, one bar on) and "719c." at 194, not looked at.
+- Tests: 133.
+
 ## Suggested order
 
 1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).
