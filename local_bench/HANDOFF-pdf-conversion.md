@@ -44,11 +44,12 @@ All from `local_bench/`.
 
 | What | Command | Time |
 |---|---|---|
-| Unit tests (126 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
+| Unit tests (131 pass) | `.venv-homr/bin/python ../tests/test_pipeline.py [name filter]` | 2 min |
 | Replay, server path against bench path | `.venv-homr/bin/python ../tests/replay.py --out <dir> [--pieces "<name>"]` | 25 min for 27 pieces |
 | Re-finish one part from cached engine output | `.venv-homr/bin/python refinish.py "<piece>" <out dir>` | 1-4 min |
 | Conductor score from cached engine output | `.venv-homr/bin/python partitura.py "results/convert/<piece>" <out.musicxml>` | 150 s for Abba |
 | Side-by-side pages | `./compare_pages.sh "<original pdf>" "<result musicxml>" <out dir>` | 1 min |
+| What the app's viewer draws | `./appview/appview.sh "<result musicxml>" <out dir> [first bar] [last bar]` (once: `./appview/setup.sh`) | 1 min |
 | Text check, gives a percentage | `.venv-homr/bin/python text_score.py <result.musicxml> "text_refs/<piece>.json"` | instant |
 
 `refinish.py` and `partitura.py` read `results/convert/<piece>/` and start no
@@ -123,7 +124,12 @@ Piano, Shem Tov:
   either without guessing. 112 and 141 differ only by a dot and the
   octave order of a chord.
 - Bar 93: plain and stemmed slashes mixed, left as rests.
-- The "8" and "4" counts over repeat-bar signs (bars 219, 223) not written.
+- Repeat-bar signs in 217-224 are written out as notes (fifth session).
+  Verovio, which the app's viewer uses, takes a repeat sign for the whole
+  part: with the rests of the other staff it squeezed the eight bars into
+  an unreadable strip. MuseScore drew the sign across the notes. Parts
+  with one staff keep their signs. The "8" and "4" counts over the signs
+  (bars 219, 223) go with them.
 - Copyright footer not read: the hand font's R reads as "2aF1 Kkauz" and
   notes cross the line. Same on Danzon.
 - Pages 1-3 and 5-7 not checked bar by bar.
@@ -224,11 +230,51 @@ Questions waiting for Ronen:
 - Older: the "$60 a month" figure in `syncsheet-server/app/routers/admin.py`,
   the account-job conversion design, the app's 6-minute wait.
 
+## The app's viewer is the judge (fifth session, 2026-11-30)
+
+MuseScore renders are a comparison aid. What a user sees is the app's
+viewer: its normaliser (`syncsheet/assets/osmd/verovio_render_layer.js`)
+and then Verovio 6.3.0. `appview/appview.sh` runs both on the Mac and
+reports Verovio's complaints, bars squeezed to a strip, and crashes. Run
+it on a piece before calling it done. Found with it, and fixed in
+`app/postprocess.py::_drop_renderer_traps` and `app/grand_staff.py`:
+
+- A note written as a chord member of a rest (two-voice drum lines) crashes
+  Verovio: Charles Aznavour - Percussion 1 could not be opened at all.
+  The note now takes the rest's place.
+- A slur end with no beginning is held by Verovio and joined to the next
+  beginning: one drew a slur over twenty bars of Danzon. Loose slur ends
+  and beginnings are dropped.
+- Repeat-bar signs in a grand staff (above).
+
+Still seen in the app view, not fixed:
+- One-staff parts with a run of repeat signs draw correctly in the app
+  (checked with a four-bar run): leave them as they are.
+- Aladdin - Percussion 1: the page is full of TWO-bar repeat signs (two
+  slashes, a "2" above, drawn in one wide bar that stands for two). The
+  engine reads one of them as a one-bar sign and the rest as empty bars,
+  and counts each as one bar, so the part has empty bars and a wrong bar
+  count from bar 3 on. Needs its own detector (slashes + "2" in a bar
+  with no notes) that writes two bars per sign. Not started.
+- Beethoven quartet parts: `<fTrem> element has invalid number of
+  descendants` came from half-written two-note tremolos (a start with no
+  stop, or a stop alone). The half mark is dropped; all four parts now
+  load with no such error.
+- Charles Aznavour - Percussion 1 opens now, but it is a drum part the
+  engine read as pitched: treble and bass clefs come and go (14 clef
+  changes), many bars are empty, and its page is full of one-bar repeat
+  signs. It belongs to the drum reader (`drum_ink.py`), not to this
+  cleanup.
+- Danzon bar 112 had an "8" bracket under one note where the page prints
+  none: the export's own octave shifts (it moves no note for them) are
+  now all dropped in piano parts, since brackets are read from the ink.
+  Bar 139 carried each tie twice; a doubled tie is written once.
+
 ## Suggested order
 
 1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).
 2. Danzon: the "8va" over the lower staff, bars 149-160 an octave low,
    long slurs, "Poco piu mosso".
-3. Counts over repeat-bar signs; copyright footers.
+3. Copyright footers. The app-view leftovers listed above.
 4. A device check of the multirest marker and credits in the app.
 5. Ask about `main` and deploy.

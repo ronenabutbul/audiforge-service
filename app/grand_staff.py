@@ -954,57 +954,63 @@ def repair_times(omr_path: Path, result_path: Path) -> int:
     return written
 
 
-def name_repeat_staff(result_path: Path) -> int:
-    """Say which staff of a grand staff a run of one-bar repeat signs is on.
+def write_out_repeat_bars(result_path: Path) -> int:
+    """A run of one-bar repeat signs in a grand staff becomes plain bars.
 
-    Audiveris opens and closes the run with a <measure-repeat> that names
-    no staff, and writes the repeated bar out in full under it. A renderer
-    then draws the notes and no sign. The sign is on the staff that holds
-    notes in every bar of the run while the other staff holds none; when
-    exactly one staff does, the start and the stop are given its number
-    (and the start its count of one bar), so the sign is drawn where the
-    page prints it. Parts with one staff are left as they are. Returns the
-    runs named."""
+    Audiveris writes the repeated bar out in full under a <measure-repeat>.
+    No renderer draws that well for two staves. Verovio, which the app's
+    viewer uses, takes the sign for the whole part: with anything on the
+    other staff it squeezes every bar of the run into a strip a few points
+    wide, and with nothing there it draws the sign on the upper staff
+    whichever staff it was printed on. MuseScore draws the sign across the
+    notes. So the sign goes and the notes, which say the same thing, stay.
+    A bar of the run the export left without notes takes the notes of the
+    bar before it. Parts with one staff keep their signs: there both
+    renderers draw them. Returns the runs written out."""
     tree = ET.parse(result_path)
-    named = 0
+    done = 0
     for part in tree.getroot().findall("part"):
         if not any((a.findtext("staves") or "").strip() == "2" for a in part.iter("attributes")):
             continue
         measures = part.findall("measure")
 
-        def style(m, kind):
-            for st in m.iter("measure-style"):
-                r = st.find("measure-repeat")
-                if r is not None and r.get("type") == kind and st.get("number") is None:
-                    return st
-            return None
+        def signs(m, kind):
+            return [(a, st) for a in m.findall("attributes")
+                    for st in a.findall("measure-style")
+                    for r in st.findall("measure-repeat") if r.get("type") == kind]
 
-        def sounding(m) -> set[str]:
-            return {(n.findtext("staff") or "1").strip() for n in m.findall("note")
-                    if n.find("rest") is None}
+        def sounding(m) -> bool:
+            return any(n.find("rest") is None for n in m.findall("note"))
 
-        for i, m in enumerate(measures):
-            start = style(m, "start")
-            if start is None:
+        def take_out(m, kind):
+            for attributes, st in signs(m, kind):
+                attributes.remove(st)
+                if not len(attributes):
+                    m.remove(attributes)
+
+        i = 0
+        while i < len(measures):
+            if not signs(measures[i], "start"):
+                i += 1
                 continue
             j = next((k for k in range(i + 1, len(measures))
-                      if style(measures[k], "stop") is not None), None)
-            if j is None:
-                continue
-            staves = [sounding(x) for x in measures[i:j]]
-            on = set.intersection(*staves)
-            if len(on) != 1 or set.union(*staves) != on:
-                continue
-            number = on.pop()
-            start.set("number", number)
-            style(measures[j], "stop").set("number", number)
-            repeat = start.find("measure-repeat")
-            if not (repeat.text or "").strip():
-                repeat.text = "1"
-            named += 1
-    if named:
+                      if signs(measures[k], "stop")), len(measures))
+            for k in range(i, j):
+                if sounding(measures[k]) or k == 0 or not sounding(measures[k - 1]):
+                    continue
+                for old in [e for e in measures[k] if e.tag in ("note", "backup", "forward")]:
+                    measures[k].remove(old)
+                for e in measures[k - 1]:
+                    if e.tag in ("note", "backup", "forward"):
+                        measures[k].append(copy.deepcopy(e))
+            take_out(measures[i], "start")
+            if j < len(measures):
+                take_out(measures[j], "stop")
+            done += 1
+            i = j
+    if done:
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
-    return named
+    return done
 
 
 def drop_doubled_bar_rests(result_path: Path) -> int:

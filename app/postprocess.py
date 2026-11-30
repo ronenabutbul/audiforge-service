@@ -1143,6 +1143,110 @@ def _drop_renderer_traps(tree) -> int:
             if direction.find("direction-type") is None:
                 measure.remove(direction)
             removed += 1
+        # Slurs: an end with no beginning, and a beginning with no end.
+        # The engine saw half of a slur broken by a line end. Verovio,
+        # which draws the score in the app, holds on to a loose end and
+        # ties it to the next beginning of its number, however far: one
+        # loose end drew a slur over twenty bars of Danzon.
+        open_slurs: dict[str, tuple] = {}
+        loose = []
+        for measure in measures:
+            for note in measure.findall("note"):
+                found = [(notations, slur) for notations in note.findall("notations")
+                         for slur in notations.findall("slur")]
+                # a note that ends one slur and begins the next: end first
+                found.sort(key=lambda f: f[1].get("type") != "stop")
+                for notations, slur in found:
+                    number = slur.get("number") or "1"
+                    if slur.get("type") == "start":
+                        if number in open_slurs:
+                            loose.append(open_slurs[number])
+                        open_slurs[number] = (note, notations, slur)
+                    elif slur.get("type") == "stop":
+                        if number in open_slurs:
+                            del open_slurs[number]
+                        else:
+                            loose.append((note, notations, slur))
+        loose.extend(open_slurs.values())
+        for note, notations, slur in loose:
+            notations.remove(slur)
+            if len(notations) == 0:
+                note.remove(notations)
+            removed += 1
+        # The same tie written twice on one note (the engine's tie and a
+        # slur read as a tie): Verovio joins the second to the note itself.
+        for measure in measures:
+            for note in measure.findall("note"):
+                for holder, tag in [(note, "tie")] + [(n, "tied") for n in note.findall("notations")]:
+                    seen = set()
+                    for tie in holder.findall(tag):
+                        if tie.get("type") in seen:
+                            holder.remove(tie)
+                            removed += 1
+                        seen.add(tie.get("type"))
+        # Half of a two-note tremolo: a start with no stop on the next
+        # note of its voice, or a stop with no start before it. Verovio
+        # builds a two-note figure from each and then refuses to draw
+        # it, notes and all. The mark goes, the note stays.
+        for measure in measures:
+            waiting: dict[str, tuple] = {}
+            loose_marks = []
+            for note in measure.findall("note"):
+                if note.find("chord") is not None:
+                    continue
+                voice = (note.findtext("voice") or "1").strip()
+                marks = [(orn, t) for nt in note.findall("notations")
+                         for orn in nt.findall("ornaments") for t in orn.findall("tremolo")
+                         if t.get("type") in ("start", "stop")]
+                kinds = {t.get("type") for _, t in marks}
+                before = waiting.pop(voice, None)
+                if "stop" in kinds and before is None:
+                    loose_marks += [m for m in marks if m[1].get("type") == "stop"]
+                elif "stop" not in kinds and before is not None:
+                    loose_marks += before
+                if "start" in kinds:
+                    waiting[voice] = [m for m in marks if m[1].get("type") == "start"]
+            for pending in waiting.values():
+                loose_marks += pending
+            for ornaments, tremolo in loose_marks:
+                ornaments.remove(tremolo)
+                removed += 1
+            for note in measure.findall("note"):
+                for notations in list(note.findall("notations")):
+                    for ornaments in list(notations.findall("ornaments")):
+                        if len(ornaments) == 0:
+                            notations.remove(ornaments)
+                    if len(notations) == 0:
+                        note.remove(notations)
+        # A note written as a chord member of a rest. A drum line in two
+        # voices prints a rest of one voice over a note of the other, and
+        # the engine stacks them as one chord. That is no chord: Verovio,
+        # which draws the score in the app, crashes on it. The note is
+        # what sounds, so it takes the rest's place and its length.
+        for measure in measures:
+            head = None
+            for el in list(measure):
+                if el.tag in ("backup", "forward"):
+                    head = None
+                if el.tag != "note":
+                    continue
+                chord = el.find("chord")
+                if chord is None:
+                    head = el
+                    continue
+                if head is None or head.find("rest") is None:
+                    continue
+                el.remove(chord)
+                if el.findtext("duration") != head.findtext("duration"):
+                    for tag in ("duration", "type"):
+                        ours, theirs = el.find(tag), head.find(tag)
+                        if ours is not None and theirs is not None:
+                            ours.text = theirs.text
+                    for dot in el.findall("dot"):
+                        el.remove(dot)
+                measure.remove(head)
+                head = el
+                removed += 1
         # Beams belong to eighths and shorter.
         for measure in measures:
             for note in measure.findall("note"):

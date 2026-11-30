@@ -1109,6 +1109,18 @@ def place_ottavas(result_path: Path, omr_path: Path | None) -> int:
     placed = 0
     pages: set[str] = set()
     ink_of: dict[str, object] = {}
+    # The export's own octave shifts. It moves no note for them, so a
+    # renderer draws the notes under one an octave off the page, and most
+    # are a stray mark or half a bracket (Danzon bar 112: an "8" under one
+    # note, where the page prints nothing). The brackets written here are
+    # read from the ink, so the export's all go.
+    grand = any((a.findtext("staves") or "").strip() == "2" for a in root.iter("attributes"))
+    dropped = 0
+    for measure in root.iter("measure") if grand else []:
+        for direction in list(measure.findall("direction")):
+            if direction.find(".//octave-shift") is not None:
+                measure.remove(direction)
+                dropped += 1
 
     def ink(archive, sheet):
         if sheet not in ink_of:
@@ -1184,6 +1196,7 @@ def place_ottavas(result_path: Path, omr_path: Path | None) -> int:
                                                   spans, ps.il)
     if placed:
         _drop_ottava_credits(root, pages)
+    if placed or dropped:
         tree.write(result_path, encoding="UTF-8", xml_declaration=True)
     return placed
 
@@ -1193,19 +1206,10 @@ def _place_low_ottavas(measures, ps: _ProjectSystem, bars: list, spans: list) ->
     the notes of that staff between its 8 and its hook sound an octave
     lower than printed, so each goes down an octave under an
     <octave-shift type="up"> ("printed an octave above where it sounds").
-    `bars` are the page x of each measure. An octave shift the export
-    wrote for that staff on this system (it leaves most of them open, and
-    moves no note) gives way to the brackets read here. Returns brackets
-    written."""
+    `bars` are the page x of each measure. Returns brackets written."""
     staff = str(len(ps.staff_ids))
     tenth = ps.il / 10
     placed = 0
-    if spans:
-        for measure in measures:
-            for direction in list(measure.findall("direction")):
-                if direction.find(".//octave-shift") is not None and (
-                        direction.findtext("staff") or "1").strip() == staff:
-                    measure.remove(direction)
     for start, end in spans:
         under = []
         for k, measure in enumerate(measures):

@@ -1705,7 +1705,7 @@ def _draw_ottava(ink, x0: int, x1: int, y: int, eight: bool = True, hook: bool =
         ink[y - 3:y + 25, x1 - 4:x1 + 2] = 0
 
 
-def _ottava_case(name: str, voice: int | None = None, **kw):
+def _ottava_case(name: str, voice: int | None = None, extra: str = "", **kw):
     import numpy as np
     from app import cross_staff
     ink = np.full((400, 1000), 255, np.uint8)
@@ -1721,7 +1721,7 @@ def _ottava_case(name: str, voice: int | None = None, **kw):
     if voice is not None:
         bar = bar.replace("<voice>1</voice>", f"<voice>{voice}</voice>").replace(
             "<voice>5</voice>", f"<voice>{voice}</voice>")
-    path = write(f"{name}.musicxml", _treble_grand_staff([bar]))
+    path = write(f"{name}.musicxml", _treble_grand_staff([extra + bar]))
     return cross_staff.place_ottavas(path, omr), path
 
 
@@ -1749,6 +1749,22 @@ def test_dashed_line_without_its_8_or_its_hook_is_no_8va():
         placed, path = _ottava_case(name, **kw)
         assert placed == 0, name
         assert _pitches(path) == [["E4/2", "F5/1", "A5/1", "C5/2"]], name
+
+
+def test_octave_shift_the_export_wrote_itself_is_dropped():
+    """Danzon bar 112: the export wrote an "8" bracket under one note where
+    the page prints none, and moved no note for it. Brackets are read from
+    the ink, so the export's own go, with or without a printed one."""
+    stray = ('<direction placement="below"><direction-type><octave-shift type="%s" size="8" '
+             'default-y="-105"/></direction-type><staff>2</staff></direction>')
+    extra = stray % "up" + stray % "stop"
+    placed, path = _ottava_case("ottava-stray", extra=extra, hook=False)
+    assert placed == 0
+    assert not list(ET.parse(path).getroot().iter("octave-shift"))
+    assert _pitches(path) == [["E4/2", "F5/1", "A5/1", "C5/2"]]
+    placed, path = _ottava_case("ottava-stray-and-real", extra=extra)
+    assert placed == 1
+    assert [d.get("type") for d in ET.parse(path).getroot().iter("octave-shift")] == ["down", "stop"]
 
 
 def test_staff_audiveris_left_empty_takes_homrs_notes_when_the_rest_agrees():
@@ -1925,6 +1941,74 @@ def test_open_shift_on_one_staff_does_not_take_the_other_staffs_stop():
     assert kept == [("up", "2"), ("stop", "2")], kept
     # and each is numbered by its staff, whatever number it came with
     assert {s.get("number") for s in tree.getroot().iter("octave-shift")} == {"2"}
+
+
+def test_loose_slur_ends_are_dropped():
+    """Danzon: a slur end the engine wrote with no beginning. The app's
+    renderer joined it to the next beginning, twenty bars on. Loose ends
+    and beginnings go; whole slurs stay, also where one note ends a slur
+    and begins the next."""
+    from app import postprocess
+    slurred = lambda *kinds: note(1).replace("</note>", "<notations>" + "".join(
+        '<slur type="%s" number="1"/>' % k for k in kinds) + "</notations></note>")
+    path = write("loose-slurs.musicxml", score([
+        one_attributes(1, 4, 4) + slurred("stop") + slurred("start") + slurred("start", "stop")
+        + slurred("stop"), slurred("start") + note(3)]))
+    tree = ET.parse(path)
+    postprocess._drop_renderer_traps(tree)
+    kinds = [[s.get("type") for s in n.iter("slur")] for n in tree.getroot().iter("note")]
+    assert kinds == [[], ["start"], ["start", "stop"], ["stop"], [], []], kinds
+    assert all(len(x) for x in tree.getroot().iter("notations"))
+
+
+def test_tie_written_twice_on_a_note_is_written_once():
+    """Danzon bar 139: two tie starts on one note, two stops on the next."""
+    from app import postprocess
+    tied = lambda kind: note(1).replace("</note>", ('<tie type="%s"/>' * 2 + "<notations>"
+                                        + '<tied type="%s"/>' * 2 + "</notations></note>") % ((kind,) * 4))
+    both = note(1).replace("</note>", '<tie type="stop"/><tie type="start"/></note>')
+    path = write("double-tie.musicxml", score([
+        one_attributes(1, 4, 4) + tied("start") + tied("stop") + both + note(1)]))
+    tree = ET.parse(path)
+    postprocess._drop_renderer_traps(tree)
+    notes = tree.getroot().find("part/measure").findall("note")
+    assert [[t.get("type") for t in n.findall("tie")] for n in notes] == [
+        ["start"], ["stop"], ["stop", "start"], []]
+    assert [len(n.findall("notations/tied")) for n in notes] == [1, 1, 0, 0]
+
+
+def test_half_of_a_two_note_tremolo_is_dropped():
+    """Beethoven quartet parts: a tremolo start with no stop after it, or a
+    stop alone. The app's renderer refuses to draw the notes. A start
+    followed by its stop stays."""
+    from app import postprocess
+    trem = lambda kind: note(1).replace("</note>", '<notations><ornaments><tremolo type="%s">3'
+                                        "</tremolo></ornaments></notations></note>" % kind)
+    path = write("half-tremolo.musicxml", score([
+        one_attributes(1, 4, 4) + trem("start") + trem("stop") + trem("start") + note(1),
+        trem("stop") + note(3)]))
+    tree = ET.parse(path)
+    postprocess._drop_renderer_traps(tree)
+    kinds = [[t.get("type") for t in n.iter("tremolo")] for n in tree.getroot().iter("note")]
+    assert kinds == [["start"], ["stop"], [], [], [], []], kinds
+    assert all(len(x) for x in tree.getroot().iter("notations"))
+
+
+def test_note_stacked_on_a_rest_takes_the_rests_place():
+    """Aznavour Percussion 1 bar 2: a rest of the upper voice printed over
+    a bass-drum note, written by the engine as a chord on the rest. The
+    app's renderer crashes on that. The note stays, the rest goes, and a
+    real chord after it is left alone."""
+    from app import postprocess
+    path = write("rest-chord.musicxml", score([
+        one_attributes(1, 4, 4) + note(1, None) + note(1, "F", chord=True)
+        + note(1, "C") + note(1, "E", chord=True) + note(2, None)]))
+    tree = ET.parse(path)
+    postprocess._drop_renderer_traps(tree)
+    notes = tree.getroot().find("part/measure").findall("note")
+    assert [(n.findtext("pitch/step"), n.find("chord") is not None, n.findtext("duration"))
+            for n in notes] == [("F", False, "1"), ("C", False, "1"), ("E", True, "1"),
+                                (None, False, "2")]
 
 
 def test_clef_change_the_export_missed_is_taken_from_homr():
@@ -2407,10 +2491,11 @@ def test_whole_bar_rest_written_twice_by_a_simile_bar_is_written_once():
     assert len(bars[1].findall("note")) == 2
 
 
-def test_repeat_bar_run_is_named_for_the_staff_that_plays_it():
-    """A run of one-bar repeat signs on the bass staff of a piano part: the
-    export names no staff, so no sign is drawn. The run takes the number of
-    the one staff that plays through it; a run both staves play is left."""
+def test_repeat_bar_run_in_a_grand_staff_is_written_out():
+    """A run of one-bar repeat signs on the bass staff of a piano part. The
+    app's viewer squeezes such a run into a strip, so the signs go and the
+    notes the export wrote under them stay; a bar it left empty takes the
+    bar before. A part with one staff keeps its signs."""
     from app import grand_staff
     rest = ('<note><rest measure="yes"/><duration>4</duration><voice>1</voice>'
             '<staff>1</staff></note>')
@@ -2420,17 +2505,22 @@ def test_repeat_bar_run_is_named_for_the_staff_that_plays_it():
             '</measure-style></attributes>')
     lower = backup(4) + _pitched("C", 3, 2, duration=4)
     path = write("simile-staff.musicxml", score([
-        _grand_attributes() + rest + lower, rest + start + lower, rest + lower,
+        _grand_attributes() + rest + lower, rest + start + lower, rest,
         stop + rest + lower]))
-    assert grand_staff.name_repeat_staff(path) == 1
-    styles = [st for st in ET.parse(path).getroot().iter("measure-style")]
-    assert [st.get("number") for st in styles] == ["2", "2"]
-    assert styles[0].find("measure-repeat").text == "1"
+    assert grand_staff.write_out_repeat_bars(path) == 1
+    root = ET.parse(path).getroot()
+    assert not list(root.iter("measure-repeat"))
+    bars = root.find("part").findall("measure")
+    assert [[n.findtext("pitch/step") for n in m.findall("note") if n.find("rest") is None]
+            for m in bars] == [["C"]] * 4
+    assert bars[0].find("attributes/staves") is not None
+    assert grand_staff.write_out_repeat_bars(path) == 0
 
-    both = _pitched("E", 4, 1, duration=4) + lower
-    path = write("simile-both.musicxml", score([
-        _grand_attributes() + both, start + both, both, stop + both]))
-    assert grand_staff.name_repeat_staff(path) == 0
+    one = note(4)
+    path = write("simile-one-staff.musicxml", score([
+        one_attributes(1, 4, 4) + one, start + one, one, stop + one]))
+    assert grand_staff.write_out_repeat_bars(path) == 0
+    assert len(list(ET.parse(path).getroot().iter("measure-repeat"))) == 2
 
 
 def test_silent_bars_after_a_multirest_stay_at_the_end_of_the_run():
