@@ -76,7 +76,14 @@ def mend_screened_ink(ink: np.ndarray) -> np.ndarray:
     thin = shut & (1 - wide)
     thin = cv2.morphologyEx(thin, cv2.MORPH_CLOSE, np.ones((9, 1), np.uint8))
     thin = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((33, 1), np.uint8))
-    return (shut | thin).astype(bool)
+    mended = shut | thin
+    # what the closing left: paper pieces of up to 10 pixels inside a
+    # head. At 20 the corners between an x-head's arms and a staff line
+    # fill too and the x turns into a blob (measured on Aladdin).
+    _n, lab, stats, _c = cv2.connectedComponentsWithStats(1 - mended, connectivity=4)
+    small = np.flatnonzero(stats[:, 4] <= 10)
+    mended[np.isin(lab, small[small > 0])] = 1
+    return mended.astype(bool)
 
 
 def sheet_ink(z: zipfile.ZipFile, name: str) -> np.ndarray:

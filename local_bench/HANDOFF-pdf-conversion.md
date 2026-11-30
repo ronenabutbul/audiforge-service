@@ -275,9 +275,17 @@ Still seen in the app view, not fixed:
   (`drum_grid.py`, "multirests that are repeat signs"). 142 measures
   now, p 17, mp 49, mf 57, f 73, pp 105 as printed. Its pp at bar 1 and
   mf at bar 33 are not placed at all (older gap).
+  The mend also fills paper pieces of up to 10 pixels left inside a
+  head (731 strikes). Measured and rejected: filling up to 20 turns
+  x-heads into blobs; rejoining stems over more than 9 pixels (13, 17,
+  21) invents notes, at 21 it breaks bars 1, 2 and 7 that read right.
   Still wrong in Aladdin: about half the bars do not add up (the count
-  of such bars is NOT a quality measure, an empty bar adds up), bars
-  22-34 are shaky, boxed "24" reads as "2".
+  of such bars is NOT a quality measure, an empty bar adds up), boxed
+  "24" reads as "2". Bar 8 lost its first head and one stem to the scan
+  itself (the ink is not there), and the two-bar signs copy that bar
+  into 10, 12 and 14. Bars 1, 2 and 7 are right and print the same
+  music as 8's neighbours: a bar that fails could borrow from an
+  identical-looking bar, not tried.
   El Cumbanchero - Bongos (270 pinholes) reads 0 bars: no systems found
   at all, not looked at.
 - Charles Aznavour - Percussion 1 as the replay writes it is NOT what an
