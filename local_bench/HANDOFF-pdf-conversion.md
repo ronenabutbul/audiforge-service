@@ -332,6 +332,33 @@ Sixth session additions (2026-11-30, later):
   disagree should not be settled by whichever version is installed).
   New baseline: `replay10` in the session scratchpad (wiped on reboot).
 
+- ONE-LINE PERCUSSION STAVES now convert (El Cumbanchero - Bongos,
+  engine run allowed by Ronen 2026-11-30). Audiveris drops such a page
+  at its scale step ("too high interline value of 239 pixels"): it has
+  no distance between staff lines to measure. `audiveris_local.convert`
+  now runs it a second time with
+  `ProcessingSwitches.oneLineStaves=true` AND
+  `Scale.defaultInterlineSpecification=<px>`; the switch alone changes
+  nothing. The pixel size comes from the barlines of the failed run's
+  binary image (`one_line_interline`: a one-line barline is four staff
+  spaces tall; bongos 20.25, and it gives 15-19 on five-line pages, so
+  it is only called after the engine has said "multi-line staves").
+  The project is then rewritten so each `<one-line-staff>` is a
+  five-line `<staff>` round the printed line (`widen_one_line_staves`),
+  because the kind detector, drum reader and mark placers all look for
+  `<staff>`. `drum_grid._signature_only` judges a one-line bar by the
+  ink off the line (it was dropping bars 1 and 5 as "a time signature
+  and nothing else").
+  Result: 235 bars, 12 that do not add up (bars 2-12: the free opening
+  and the first pattern bar), letters A-L placed, repeat signs written
+  out. Notes sit on two staff positions because the heads are above
+  and below the single line. The cached project in
+  `results/convert/El Cumbanchero - Bongos/` is the new one; the old
+  empty one is kept beside it as `.omr.bak`.
+  Not done: the server's `/analyze-structure` still answers
+  "one_line" (it calls `transcribe`, not `convert`).
+- Tests: 134.
+
 ## Suggested order
 
 1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).

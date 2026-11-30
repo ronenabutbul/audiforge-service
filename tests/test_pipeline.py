@@ -1751,6 +1751,34 @@ def test_dashed_line_without_its_8_or_its_hook_is_no_8va():
         assert _pitches(path) == [["E4/2", "F5/1", "A5/1", "C5/2"]], name
 
 
+def test_one_line_staff_is_handed_on_as_five_lines_round_the_printed_one():
+    """El Cumbanchero - Bongos: everything after the engine looks for
+    five-line staves. A one-line staff becomes five lines a staff space
+    apart, the printed line in the middle; other staves are untouched."""
+    import zipfile
+    from app import audiveris_local
+    omr = scratch("one-line") / "book.omr"
+    sheet = ('<sheet><scale><interline min="20" main="20" max="20"/></scale><system>'
+             '<one-line-staff id="1" left="280" right="2314"><lines><line thickness="1.8">'
+             '<point x="280" y="541.1"/><point x="2314" y="541"/></line></lines>'
+             '<barlines>2 4</barlines></one-line-staff>'
+             '<staff id="2"><lines><line><point x="1" y="900"/></line></lines></staff>'
+             '</system></sheet>')
+    with zipfile.ZipFile(omr, "w") as z:
+        z.writestr("book.xml", "<book/>")
+        z.writestr("sheet#1/sheet#1.xml", sheet)
+    assert audiveris_local.widen_one_line_staves(omr) == 1
+    with zipfile.ZipFile(omr) as z:
+        root = ET.fromstring(z.read("sheet#1/sheet#1.xml"))
+        assert z.read("book.xml") == b"<book/>"
+    staves = root.findall(".//staff")
+    assert root.find(".//one-line-staff") is None and len(staves) == 2
+    first = [float(line.find("point").get("y")) for line in staves[0].iter("line")]
+    assert first == [501.1, 521.1, 541.1, 561.1, 581.1], first
+    assert staves[0].get("left") == "280" and staves[0].findtext("barlines") == "2 4"
+    assert len(list(staves[1].iter("line"))) == 1
+
+
 def test_misread_bracket_label_goes_where_the_bracket_stands():
     """Danzon: the small italic 8va read as "8m", "(8m)", "(80a)" stayed as
     words in the bar that carries the bracket. Other words stay."""

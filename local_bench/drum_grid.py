@@ -384,6 +384,13 @@ def _signature_only(image, x0: float, x1: float, top: float, bottom: float,
         (left, int(top), right, int(bottom)))) < 128
     if not band.size:
         return True
+    # A one-line staff (bongos) inks one row in forty, and a whole bar of
+    # notes on it stays under the five-line measure: there, what counts is
+    # the ink off the line.
+    ruled = band.mean(axis=1) > 0.6
+    groups = sum(1 for k in range(len(ruled)) if ruled[k] and (k == 0 or not ruled[k - 1]))
+    if groups <= 2:
+        return float(band[~ruled].mean()) < 0.02 if (~ruled).any() else True
     # staff lines alone ink about one row in five; notes and rests far more
     return float(band.mean()) < 0.10
 

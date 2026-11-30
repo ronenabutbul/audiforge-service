@@ -65,10 +65,14 @@ def available() -> bool:
 
 
 def _run(source: Path, output_dir: Path, timeout: int,
-         binary: str | None = None, tessdata: str | None = None) -> str:
+         binary: str | None = None, tessdata: str | None = None,
+         constants: dict[str, str] | None = None) -> str:
     """One batch transcription of a PDF or a page image. Returns the
-    combined log; raises subprocess.TimeoutExpired."""
+    combined log; raises subprocess.TimeoutExpired. `constants` are
+    Audiveris settings for this run only."""
     env = {**os.environ, "TESSDATA_PREFIX": str(tessdata or TESSDATA_DIR)}
+    settings = [arg for key, value in (constants or {}).items()
+                for arg in ("-constant", f"{key}={value}")]
     with _lock:
         proc = subprocess.run(
             # -swap releases each sheet after its step, which keeps a
@@ -76,7 +80,7 @@ def _run(source: Path, output_dir: Path, timeout: int,
             # bench runs with it too now, so both sides start Audiveris
             # the same way; on the one part compared, the export with and
             # without it was the same file.
-            [str(binary or AUDIVERIS_BIN), "-batch", "-export", "-swap",
+            [str(binary or AUDIVERIS_BIN), "-batch", "-export", "-swap", *settings,
              "-output", str(output_dir), str(source)],
             capture_output=True, text=True, timeout=timeout, env=env)
     return (proc.stdout or "") + (proc.stderr or "")
@@ -90,6 +94,109 @@ def _ocr_was_skipped(log: str, work_dir: Path) -> bool:
     signs = ("Could not initialize TessBaseAPI", "Missing support for 'eng'")
     texts = [log] + [f.read_text(errors="replace") for f in work_dir.glob("*.log")]
     return any(sign in text for sign in signs for text in texts)
+
+
+# --------------------------------------------------------------------------- #
+# One-line percussion staves (bongos, a snare part on a single line)
+# --------------------------------------------------------------------------- #
+# Audiveris measures the staff spacing from the distance between staff
+# lines. A page of one-line staves has no such distance: it takes the gap
+# between two systems for it ("too high interline value of 239 pixels")
+# and drops every sheet. It reads the page when told two things: that the
+# staves have one line, and how large a staff space is.
+
+_ONE_LINE_SIGNS = ("does not seem to contain multi-line staves", "too high interline")
+
+
+def one_line_interline(omr: Path) -> float | None:
+    """The size of a staff space on a page of one-line staves, read from
+    the barlines: a barline of a one-line staff is four spaces tall and
+    stands centred on the line. `omr` is the project of the failed run,
+    which still holds each sheet's binary image. None when the page shows
+    no such barlines."""
+    import io
+
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    heights: list[int] = []
+    with zipfile.ZipFile(omr) as z:
+        for name in sorted(n for n in z.namelist() if n.endswith("/BINARY.png")):
+            ink = (np.asarray(Image.open(io.BytesIO(z.read(name))).convert("L")) < 128
+                   ).astype(np.uint8)
+            long_runs = cv2.morphologyEx(ink, cv2.MORPH_OPEN,
+                                         np.ones((1, ink.shape[1] // 6), np.uint8))
+            rows = np.flatnonzero(long_runs.sum(axis=1) > ink.shape[1] // 3)
+            lines = [int(r) for k, r in enumerate(rows) if k == 0 or r - rows[k - 1] > 3]
+            upright = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((25, 1), np.uint8))
+            n, _lab, stats, _c = cv2.connectedComponentsWithStats(upright)
+            for i in range(1, n):
+                _x, y, w, h, _a = stats[i]
+                if w <= 8 and any(abs(y + h / 2 - line) <= 0.1 * h for line in lines):
+                    heights.append(int(h))
+    if len(heights) < 4:
+        return None
+    return float(np.median(heights)) / 4
+
+
+def widen_one_line_staves(omr: Path) -> int:
+    """Rewrite every one-line staff of the project as a five-line staff
+    whose middle line is the printed one. Everything that reads a project
+    after Audiveris (the kind detector, the drum reader, the structure
+    marks) looks for five-line staves and takes the staff's size from
+    them; this is the one place that knows the staff has one line.
+    Returns staves rewritten."""
+    def five(match, il):
+        body = match.group(2)
+        line = re.search(r"<line\b.*?</line>", body, re.S).group(0)
+        lines = "".join(
+            re.sub(r'y="([\d.]+)"',
+                   lambda g, k=k: f'y="{float(g.group(1)) + k * il:.1f}"', line)
+            for k in (-2, -1, 0, 1, 2))
+        body = re.sub(r"<lines>.*?</lines>", f"<lines>{lines}</lines>", body, flags=re.S)
+        return f"<staff{match.group(1)}>{body}</staff>"
+
+    rewritten = 0
+    tmp = omr.with_suffix(".omr.tmp")
+    with zipfile.ZipFile(omr) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if re.fullmatch(r"sheet#\d+/sheet#\d+\.xml", item.filename):
+                text = data.decode("utf-8")
+                scale = re.search(r'<interline\b[^>]*\bmain="([\d.]+)"', text)
+                if scale:
+                    il = float(scale.group(1))
+                    text, n = re.subn(r"<one-line-staff([^>]*)>(.*?)</one-line-staff>",
+                                      lambda m: five(m, il), text, flags=re.S)
+                    rewritten += n
+                    data = text.encode("utf-8")
+            dst.writestr(item, data)
+    tmp.replace(omr)
+    return rewritten
+
+
+def _run_one_line(pdf: Path, work: Path, timeout: int,
+                  binary: str | None, tessdata: str | None) -> str | None:
+    """Second run for a page of one-line staves. Returns its log, or None
+    when the failed run's project shows no one-line barlines to measure."""
+    failed = next((p for p in sorted(work.rglob("*.omr"))
+                   if (work / "paged") not in p.parents), None)
+    if failed is None:
+        return None
+    interline = one_line_interline(failed)
+    if not interline:
+        return None
+    failed.unlink()
+    logger.info("audiveris: one-line staves, staff space %.0f px", interline)
+    log = _run(pdf, work, timeout, binary, tessdata, constants={
+        "org.audiveris.omr.sheet.ProcessingSwitches.oneLineStaves": "true",
+        "org.audiveris.omr.sheet.Scale.defaultInterlineSpecification": str(round(interline)),
+    })
+    for project in work.rglob("*.omr"):
+        if (work / "paged") not in project.parents:
+            widen_one_line_staves(project)
+    return log
 
 
 def transcribe(pdf: Path, work_dir: Path, timeout: int = 600) -> Path:
@@ -376,6 +483,16 @@ def convert(pdf: Path, dest: Path, timeout: int = BOOK_TIMEOUT_SECONDS, *,
         if loose is not None:
             dest.write_bytes(loose.read_bytes())
             return Conversion(path=dest)
+    if not exported and any(sign in log for sign in _ONE_LINE_SIGNS):
+        try:
+            again = _run_one_line(pdf, work, timeout, binary, tessdata)
+        except subprocess.TimeoutExpired:
+            return Conversion(failure=f"Audiveris timed out after {timeout} s")
+        if again is not None:
+            exported = [m for m in sorted(work.rglob("*.mxl")) if paged_dir not in m.parents]
+            if not exported:
+                return Conversion(failure="the page holds one-line staves Audiveris "
+                                          "could not read")
     if not exported:
         outcome = _convert_paged(pdf, dest, work, pages, binary, tessdata)
         if outcome.path is None and "does not seem to contain multi-line staves" in log:
