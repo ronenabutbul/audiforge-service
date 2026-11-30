@@ -269,9 +269,12 @@ Still seen in the app view, not fixed:
   writer now hands it the measures it wrote per stack (`wrote`).
   Aladdin's boxed 7, 15, 45, 53, 69, 77, 111 sit on their bars;
   Hallelujah's dynamics moved one bar to where the page has them;
-  Libertango's dynamics went from 13-18 bars early to ONE BAR LATE
-  (f printed at 73 is written at 74, pp at 105 written at 106): not
-  solved, look there next.
+  Libertango was then one bar long from bar 35 on: the "2" over a
+  two-bar repeat sign at a line start was counted as a two-bar rest.
+  A stack where the ink shows a repeat sign is no longer a multirest
+  (`drum_grid.py`, "multirests that are repeat signs"). 142 measures
+  now, p 17, mp 49, mf 57, f 73, pp 105 as printed. Its pp at bar 1 and
+  mf at bar 33 are not placed at all (older gap).
   Still wrong in Aladdin: about half the bars do not add up (the count
   of such bars is NOT a quality measure, an empty bar adds up), bars
   22-34 are shaky, boxed "24" reads as "2".

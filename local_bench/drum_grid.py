@@ -3012,6 +3012,17 @@ def main():
     if "--ink" in sys.argv:
         from drum_ink import boxed_marks, boxed_numbers, read_chart, sliver_bars
         ink_chart = read_chart(omr)
+        # The "2" over a two-bar repeat sign is not a multirest count: a
+        # stack where the ink shows the sign's slashes and dots holds the
+        # bars the sign repeats (Libertango bar 35 came out a bar long).
+        signed = {b["ordinal"] for b in ink_chart if b.get("repeat")}
+        false_rests = sorted(signed & set(rest_counts))
+        if false_rests:
+            print(f"  {len(false_rests)} multirests that are repeat signs: "
+                  f"{false_rests}", flush=True)
+            for stack in false_rests:
+                del rest_counts[stack]
+            hbars[:] = [h for h in hbars if h["stack"] not in false_rests]
         # Audiveris calls a first bar a pickup when it holds less than its
         # meter by its own reading; the ink says whether it does. A first
         # bar whose voices fill the whole meter is bar 1.
