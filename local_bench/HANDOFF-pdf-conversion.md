@@ -317,6 +317,21 @@ Sixth session additions (2026-11-30, later):
   starts at 179, one bar on) and "719c." at 194, not looked at.
 - Tests: 133.
 
+- REPLAY BASELINE MOVED, NOT BY CODE. Homebrew upgraded tesseract on
+  this Mac to 5.5.5 at 18:52 on 2026-11-30 (a general `brew upgrade`,
+  not run by this session). A replay after it differs from `replay9` in
+  six pieces, and the SAME differences come out of the old commit
+  `ecc677c` replayed now, so they are the new tesseract, not the code:
+  Adele - Trombone 1 (MS) 126 -> 123 bars (last multirest read 4 where
+  it read 7; the log says "multirest OCR disagreements: [(0, 8), (7, 4)]"),
+  Abba Gold Clarinet 1 / Trombone 1 / Flugelhorn 1 / Trombone 1 (MS)
+  ending numbers ("3." read as "2.", a "3." ending appearing).
+  Which reading is right was NOT checked against the pages. The server
+  image installs Debian's tesseract, a third version: number reading
+  that flips with the OCR version needs a look (two readings that
+  disagree should not be settled by whichever version is installed).
+  New baseline: `replay10` in the session scratchpad (wiped on reboot).
+
 ## Suggested order
 
 1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).
