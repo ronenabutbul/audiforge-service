@@ -260,11 +260,17 @@ Still seen in the app view, not fixed:
   descendants` came from half-written two-note tremolos (a start with no
   stop, or a stop alone). The half mark is dropped; all four parts now
   load with no such error.
-- Charles Aznavour - Percussion 1 opens now, but it is a drum part the
-  engine read as pitched: treble and bass clefs come and go (14 clef
-  changes), many bars are empty, and its page is full of one-bar repeat
-  signs. It belongs to the drum reader (`drum_ink.py`), not to this
-  cleanup.
+- Charles Aznavour - Percussion 1 as the replay writes it is NOT what an
+  upload gets. `tests/replay.py` runs with the chart-kind routing off
+  (`routing=False`), so every drum part in the replay set goes down the
+  melodic path and comes out as pitched junk (14 clef changes, empty
+  bars). Routed the real way it is fine:
+  `convert_any.py "results/convert/Charles Aznavour - Percussion 1" out.musicxml`
+  says drum, confidence 0.75, reader `drum_grid.py --ink`, 309 bars read,
+  0 that do not add up, and the app view draws all of it with no warning.
+  Judge a drum part from `convert_any.py`, never from the replay output.
+  The same holds for Aladdin - Percussion 1 above: check it routed before
+  building a detector.
 - Danzon bar 112 had an "8" bracket under one note where the page prints
   none: the export's own octave shifts (it moves no note for them) are
   now all dropped in piano parts, since brackets are read from the ink.
