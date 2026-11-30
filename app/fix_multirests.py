@@ -76,7 +76,7 @@ def read_counts_from_omr(omr_path: Path) -> list[tuple[int, int]]:
             for (system, _), ((rx, ry, rw, rh), count) in ordered:
                 if count is not None:
                     value, (cx, cy, cw, ch) = count
-                    ocr = _read_number(image, cx, cy, cw, ch)
+                    ocr = _read_number(image, cx, cy, cw, ch, believed=value)
                 else:
                     # No count glyph read at all — the number sits somewhere
                     # above the bar; try a ladder of bands (publishers vary)
@@ -93,7 +93,8 @@ def read_counts_from_omr(omr_path: Path) -> list[tuple[int, int]]:
     return results
 
 
-def _read_number(image, cx, cy, cw, ch, upper: int = 100) -> int | None:
+def _read_number(image, cx, cy, cw, ch, upper: int = 100,
+                 believed: int | None = None) -> int | None:
     """OCR the full printed number whose (single) classified digit glyph
     occupies (cx, cy, cw, ch). Neighboring digits of the same number sit in
     the same vertical band; rehearsal boxes and barlines do not — segment
@@ -190,6 +191,15 @@ def _read_number(image, cx, cy, cw, ch, upper: int = 100) -> int | None:
     # back as "4", at 48 an "8" as "38". The ink itself says how many
     # digits there are, so the borders are tried in turn and the first
     # reading with that many digits wins, the 16-px reading failing that.
+    # One digit in the ink, and the engine's own classifier has named it:
+    # two readers are looking at the same glyph. Tesseract's answer for a
+    # lone digit turns with its page mode and with its version (a bold 7
+    # read "4" in one mode and "7" in the next, and 5.5.5 changed which
+    # came first: Adele - Trombone 1 lost three bars). It overrules the
+    # engine only when none of its modes gives the engine's digit.
+    if expected == 1 and believed and 0 < believed < 10:
+        if believed in _ocr_all(ImageOps.expand(number, border=16, fill=255), upper):
+            return believed
     readings = []
     for border in (16, 32, 48):
         reading = _ocr_digits(ImageOps.expand(number, border=border, fill=255), upper)
@@ -202,7 +212,14 @@ def _read_number(image, cx, cy, cw, ch, upper: int = 100) -> int | None:
 
 
 def _ocr_digits(image, upper: int = 100) -> int | None:
+    return next(iter(_ocr_all(image, upper, first=True)), None)
+
+
+def _ocr_all(image, upper: int = 100, first: bool = False) -> list[int]:
+    """The number as each page mode reads it, in the order they are
+    trusted; with `first`, stops at the first that reads one."""
     png = _png_bytes(image)
+    readings = []
     for psm in ("8", "7", "13"):  # single word first — most reliable here
         proc = subprocess.run(
             [TESSERACT, "stdin", "stdout", "--psm", psm,
@@ -211,8 +228,10 @@ def _ocr_digits(image, upper: int = 100) -> int | None:
         )
         digits = re.sub(r"\D", "", proc.stdout.decode("utf-8", "replace"))
         if digits and 0 < int(digits) < upper:
-            return int(digits)
-    return None
+            readings.append(int(digits))
+            if first:
+                break
+    return readings
 
 
 def _png_bytes(image) -> bytes:

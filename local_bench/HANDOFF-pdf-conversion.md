@@ -359,6 +359,22 @@ Sixth session additions (2026-11-30, later):
   "one_line" (it calls `transcribe`, not `convert`).
 - Tests: 134.
 
+- Tesseract-version flips, checked against the pages and fixed:
+  Adele - Trombone 1 (MS) prints a 7-bar rest (5.5.5 read "4"; the
+  engine had 7). A lone digit the engine classified now stands when any
+  tesseract mode gives it (`fix_multirests._read_number(believed=)`,
+  used by both `read_counts_from_omr` and `fix_hbars` probe). Abba
+  endings: an ending right after "1." is "2." whatever was read, a lone
+  bracket read 3 or more is a triplet bracket, not an ending
+  (`_ending_marks`). Clarinet 1 now has 1/2, 1/2 (was 1/7, 1/3).
+  STILL DIFFERENT from before the upgrade, NOT checked against pages:
+  Abba Flugelhorn 1 (a tempo mark moved from bar 55, a boxed "90"
+  appeared), Abba Trombone 1 (MS) (a tempo 146 appeared), Adele
+  Trombone 1 (MS) (where the first 3-bar rests fall around bars 17-21;
+  bar count 126 is right again), Abba Gold Drum Set, Take Five, West
+  Side Story ("poco a poco rit." now read right). Baseline: `replay14`.
+- Tests: 135.
+
 ## Suggested order
 
 1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).

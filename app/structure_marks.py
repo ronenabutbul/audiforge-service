@@ -771,7 +771,7 @@ def _ending_marks(sheets: list[_Sheet], per_sheet: list[list[dict]]) -> list[Mar
             if b["left"]:
                 number = b["number"]
                 previous = open_bracket
-                if number is None and previous is not None and (
+                follows = previous is not None and (
                         previous["sheet"] == sheet.index
                         and previous["system"] == b["system"]
                         and abs(previous["x1"] - b["x0"]) < 1.5 * il
@@ -781,10 +781,19 @@ def _ending_marks(sheets: list[_Sheet], per_sheet: list[list[dict]]) -> list[Mar
                         or previous["right"]
                         and previous["x1"] >= previous["edge"] - 2 * previous["il"]
                         and b["x0"] <= system.x0 + ENDING_RESUME_IL * il
-                        and _next_system(sheets, previous) == (sheet.index, b["system"])):
+                        and _next_system(sheets, previous) == (sheet.index, b["system"]))
+                # Endings count up from one, so where a bracket stands
+                # says what its number is, whatever was read: the one
+                # that follows "1." is "2." (read "7" and "3" in Abba
+                # Gold - Clarinet 1, and which of them depended on the
+                # OCR version), and one that follows nothing is "1."
+                # or "2." (its first lost), never "3" on its own: that is
+                # a triplet's bracket.
+                if follows:
                     last = max(int(n) for n in previous["number"].split(", "))
-                    number = str(last + 1)
-                if number is None:
+                    if number is None or int(number.split(", ")[0]) != last + 1:
+                        number = str(last + 1)
+                elif number is None or int(number.split(", ")[0]) > 2:
                     continue
                 marks.append(Mark(sheet.index, b["x0"], b["y"], ENDING_START, number))
                 marks.append(Mark(sheet.index, b["x1"], b["y"],

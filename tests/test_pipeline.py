@@ -1779,6 +1779,26 @@ def test_one_line_staff_is_handed_on_as_five_lines_round_the_printed_one():
     assert len(list(staves[1].iter("line"))) == 1
 
 
+def test_endings_are_numbered_by_where_they_stand():
+    """Abba Gold: the bracket right after "1." read "7" or "3" depending
+    on the OCR version, and a triplet's bracket read "3" became an
+    ending. The one after "1." is "2."; a lone "3" is no ending."""
+    from types import SimpleNamespace as NS
+    from app import structure_marks as sm
+    system = NS(il=20.0, x0=100, x1=2400)
+    sheet = NS(index=0, systems=[system])
+
+    def bracket(x0, x1, number, right=True):
+        return {"system": 0, "x0": x0, "x1": x1, "y": 500, "left": True,
+                "right": right, "number": number}
+
+    marks = sm._ending_marks([sheet], [[bracket(300, 360, "3"),
+                                       bracket(800, 1200, "1"),
+                                       bracket(1205, 1500, "7", right=False)]])
+    assert [(m.x, m.value) for m in marks if m.kind == sm.ENDING_START] \
+        == [(800, "1"), (1205, "2")], marks
+
+
 def test_misread_bracket_label_goes_where_the_bracket_stands():
     """Danzon: the small italic 8va read as "8m", "(8m)", "(80a)" stayed as
     words in the bar that carries the bracket. Other words stay."""

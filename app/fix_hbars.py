@@ -500,7 +500,8 @@ def _snap_to_sequence(marks: list[tuple[int, int, int, str]]):
 MULTIREST_COUNT_MAX = 40
 
 
-def _read_count_above(image, top: float, interline: float, cx: int):
+def _read_count_above(image, top: float, interline: float, cx: int,
+                      believed: int | None = None):
     """The printed count over a multirest glyph centred at cx.
 
     The digit box runs from ~3 interlines above the staff right down to
@@ -511,7 +512,7 @@ def _read_count_above(image, top: float, interline: float, cx: int):
     a tempo word, and _read_number's own run-chaining isolates it."""
     cw = int(0.9 * interline)
     count = _read_number(image, cx - cw // 2, int(top - 3.2 * interline),
-                         cw, int(3.1 * interline))
+                         cw, int(3.1 * interline), believed=believed)
     # A band part rests for a few bars, a dozen, two dozen; a count in
     # the forties is a misread of a dirty scan, not a rest.
     return count if count and count <= MULTIREST_COUNT_MAX else None
@@ -617,7 +618,7 @@ def _detect_hbars_only(omr_path: Path) -> list[dict]:
     import numpy as np
     from PIL import Image
 
-    def probe(image, pixels, top, bottom, interline, a, b):
+    def probe(image, pixels, top, bottom, interline, a, b, engine=()):
         """The H-bar drawn in the printed bar spanning columns a..b, as
         {count, read, bar}, or None when that bar holds none."""
         mid = (top + bottom) / 2
@@ -712,8 +713,13 @@ def _detect_hbars_only(omr_path: Path) -> list[dict]:
         # The count sits over the H-bar itself, not over the bar's
         # centre: a stack the engine merged with its neighbour puts the
         # two far apart.
+        # the engine's own reading of the count printed over this bar,
+        # when it classified one: (x centre, y centre, value)
+        believed = next((v for ex, ey, v in engine
+                         if a <= ex <= b and top - 4 * interline <= ey <= top + interline),
+                        None)
         count = _read_count_above(image, top, interline,
-                                  (run_x0 + run_x1) // 2)
+                                  (run_x0 + run_x1) // 2, believed=believed)
         for dx in (0, -80, 80) if not count else ():
             for dy, ch in ((58, 42), (80, 60), (44, 38)):
                 count = _read_number(
@@ -738,6 +744,13 @@ def _detect_hbars_only(omr_path: Path) -> list[dict]:
             image = Image.open(io.BytesIO(z.read(f"{sheet}/BINARY.png"))) \
                 .convert("L")
             pixels = np.asarray(image) < 128
+            engine = []
+            for el in root.iter("measure-count"):
+                box = el.find("bounds")
+                if box is not None and (el.get("value") or "").isdigit():
+                    engine.append((float(box.get("x")) + float(box.get("w")) / 2,
+                                   float(box.get("y")) + float(box.get("h")) / 2,
+                                   int(el.get("value"))))
             for system in root.iter("system"):
                 staff = system.find(".//staff")
                 if staff is None:
@@ -763,14 +776,14 @@ def _detect_hbars_only(omr_path: Path) -> list[dict]:
                         pixels, top, bottom, x0, x1, interline, row_median,
                         head=stack is stacks[0]) + [x1]
                     for k, (a, b) in enumerate(zip(edges, edges[1:])):
-                        hit = probe(image, pixels, top, bottom, interline, a, b)
+                        hit = probe(image, pixels, top, bottom, interline, a, b, engine)
                         if hit is None and stack is stacks[0] and k == 0:
                             # The system's first bar shares its stack with
                             # clef, key and time signature; a rest there
                             # is dark over less of the width than a bar
                             # of music, so the bar is probed past them.
                             hit = probe(image, pixels, top, bottom, interline,
-                                        a + int(0.4 * (b - a)), b)
+                                        a + int(0.4 * (b - a)), b, engine)
                         if hit is None:
                             continue
                         hit.update(
