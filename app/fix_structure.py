@@ -208,7 +208,18 @@ def anchor_repair(work_dir: Path, result_path: Path,
     total_positive = sum(d for _, d in events if d > 0)
     confirmed = (deficit is not None and total_positive == deficit
                  and not any(d < 0 for _, d in events))
-    limit = 4 if confirmed else 2
+    if not confirmed:
+        # Unconfirmed, the margin numbers are no evidence of a lost bar:
+        # the stacks are Audiveris's while the notes may be homr's, and a
+        # misread number reads as a drift. Measured against the reference
+        # scores, inserting here put in bars no page prints (Adele -
+        # Trombone 1 (MS): six on page 1; Beethoven Violin 2: 25).
+        if total_positive:
+            print(f"  drift of {total_positive} bar(s) by the margin numbers, "
+                  f"not confirmed by the bar count: nothing inserted",
+                  flush=True)
+        return 0
+    limit = 4
     inserts = []
     for span_start, drift in events:
         if drift > 0:

@@ -398,16 +398,21 @@ Sixth session additions (2026-11-30, later):
     harmless so far because they fail the bar-number check and the
     letters are placed by another route, but worth knowing.
   - Adele - Trombone 1 (MS), bars 30-47: NOT tesseract. `fix_structure`
-    (bar-count repair, `anchor_repair`) inserts six empty bars on page 1
-    the page does not print (after bars 1, 6, 12, 26); with it off the
-    page is right (126 bars both ways, since later steps make up the
-    count elsewhere). It counts stacks from the Audiveris project while
-    the notes are homr's, and reads margin bar numbers that drift.
-    It fires in about half the replay pieces (see `restoring` in the
-    replay logs). Tried running it after the H-bar step: worse (Beethoven
-    Violin 2 lost 25 bars, Flugelhorn 1 (MS) 20). OPEN: needs each
-    insert checked against its page before any change.
-  Baseline: `replay17`.
+    (bar-count repair, `anchor_repair`) inserted six empty bars on page 1
+    the page does not print. It counts stacks from the Audiveris project
+    while the notes are homr's, and reads margin bar numbers that drift.
+    FIXED: it now inserts only when the margin-number drift equals the
+    bar-count deficit ("confirmed"); otherwise nothing. Measured against
+    the reference scores in `corpus/ref` (bar pattern match, scratch
+    `refcmp.py`): Adele Trombone 1 (MS) 120 -> 126 of 126, Beethoven
+    Violin 2 973 -> 948 bars (ref 949, match 940 -> 946), Flugelhorn 1
+    (MS) 193 -> 170 bars (ref 170), Alto Sax 1,2 (MS) 175 -> 168 (ref
+    168), Adele Alto Sax 1 (MS) 127 -> 125 (ref 124). ONE LOSS: Abba
+    Trombone 1 (MS) 172 -> 171 bars (ref 172), a real bar near 116 the
+    old rule put back by luck (it inserted 2 on a deficit of 1). No
+    other piece changed. Running the step after the H-bar step instead
+    was tried and is worse.
+  Baseline: `replay18`.
 - Tests: 137.
 
 ## Suggested order
