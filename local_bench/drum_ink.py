@@ -41,6 +41,52 @@ sys.path.insert(0, str(BENCH_DIR))
 TESSDATA = Path(os.environ.get("TESSDATA_DIR", BENCH_DIR / "tools" / "tessdata"))
 TESSERACT = os.environ.get("TESSERACT_BIN", "tesseract")
 
+
+# A scan printed through a halftone screen comes out of the binariser
+# with paper showing through every black shape: a note head is a
+# sponge, a stem a dotted line (Aladdin - Percussion 1). Clean print has
+# under 6 such pinholes per 10 000 ink pixels, a screened scan 30 and up.
+DITHER_PINHOLES = 12.0
+
+
+def pinholes_per_ink(ink: np.ndarray) -> float:
+    """Pinholes of paper (4 pixels or fewer) per 10 000 ink pixels."""
+    total = int(ink.sum())
+    if not total:
+        return 0.0
+    _n, _lab, stats, _c = cv2.connectedComponentsWithStats(
+        1 - ink.astype(np.uint8), connectivity=4)
+    return 1e4 * int((stats[1:, 4] <= 4).sum()) / total
+
+
+def mend_screened_ink(ink: np.ndarray) -> np.ndarray:
+    """`ink` with the damage of a screened scan repaired, unchanged when
+    the scan is clean. Pinholes are closed with the smallest round
+    element, which fills a sponge-like head and leaves the open arms of
+    an x-head open. A dotted stem is rejoined on its own: only ink too
+    narrow to be a head or a beam is closed upright, and only pieces
+    that come out as long as a stem are kept, so no two marks are joined
+    that stand one over the other."""
+    if pinholes_per_ink(ink) < DITHER_PINHOLES:
+        return ink
+    u = ink.astype(np.uint8)
+    shut = cv2.morphologyEx(u, cv2.MORPH_CLOSE,
+                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    wide = cv2.morphologyEx(shut, cv2.MORPH_OPEN, np.ones((1, 5), np.uint8))
+    thin = shut & (1 - wide)
+    thin = cv2.morphologyEx(thin, cv2.MORPH_CLOSE, np.ones((9, 1), np.uint8))
+    thin = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((33, 1), np.uint8))
+    return (shut | thin).astype(bool)
+
+
+def sheet_ink(z: zipfile.ZipFile, name: str) -> np.ndarray:
+    """Binary ink (True = ink) of one sheet of the project file, mended
+    when the scan is a screened one."""
+    import io
+    from PIL import Image
+    return mend_screened_ink(np.asarray(Image.open(io.BytesIO(
+        z.read(f"{name}/BINARY.png"))).convert("L")) < 128)
+
 REST_SLOTS = {"WHOLE_REST": 16, "HALF_REST": 8, "QUARTER_REST": 4,
               "EIGHTH_REST": 2, "ONE_16TH_REST": 1, "ONE_32ND_REST": 0.5}
 
@@ -1976,7 +2022,9 @@ def repeat_signs(ink: np.ndarray, top: float, il: float, x0: float, x1: float
     band of columns inked on nearly every row. The dots stand in the
     spaces above and below, one up-left and one down-right of the
     slashes."""
-    xa, xb = int(max(x0 - 1.5 * il, 0)), int(min(x1 + 1.5 * il, ink.shape[1]))
+    # a two-bar sign straddles the barline: its far dot lies up to 2.6
+    # interlines into the next bar
+    xa, xb = int(max(x0 - 3.0 * il, 0)), int(min(x1 + 3.0 * il, ink.shape[1]))
     ya, yb = int(max(top - 0.3 * il, 0)), int(top + 4.3 * il)
     box = ink[ya:yb, xa:xb].copy()
     if box.shape[0] < 4 * il or box.shape[1] < 2 * il:
@@ -2036,7 +2084,9 @@ def repeat_signs(ink: np.ndarray, top: float, il: float, x0: float, x1: float
     k = 0
     while k < len(strokes):
         run = [strokes[k]]
-        while k + len(run) < len(strokes) and strokes[k + len(run)] - run[-1] < 1.4 * il:
+        # the two slashes of a wide sign stand 1.7 interlines apart
+        # (Aladdin); the dots either side still have to be there
+        while k + len(run) < len(strokes) and strokes[k + len(run)] - run[-1] < 2.0 * il:
             run.append(strokes[k + len(run)])
         k += len(run)
         mid = (run[0] + run[-1]) / 2
@@ -2065,7 +2115,9 @@ def bar_repeat(ink: np.ndarray, bar: dict) -> tuple[int, int] | None:
             return (1, 0)
         if n == 2 and abs(cx - x1) < 1.2 * il:
             return (2, 0)
-        if n == 2 and abs(cx - x0) < 1.2 * il:
+        # no sign straddles the start of a line: there it is the clef
+        # (two upright bars, broken into pieces on a screened scan)
+        if n == 2 and abs(cx - x0) < 1.2 * il and not bar.get("first"):
             return (2, 1)
     return None
 
@@ -2414,8 +2466,7 @@ def boxed_marks(omr: Path) -> list[tuple[int, int, int, str]]:
         import io
         for index, name in enumerate(_sheets(z)):
             root = ET.fromstring(z.read(f"{name}/{name}.xml").decode("utf-8", "replace"))
-            ink = np.asarray(Image.open(io.BytesIO(
-                z.read(f"{name}/BINARY.png"))).convert("L")) < 128
+            ink = sheet_ink(z, name)
             found = []
             for system in root.iter("system"):
                 staff = system.find(".//staff")
@@ -2684,7 +2735,10 @@ def merged_bars(omr: Path) -> dict[int, list[int]]:
     fix_hbars.VOLTA_HOOK_BARLINES = True
     medians = fix_hbars._row_median_widths(omr)
     out = {}
+    mended = {}         # id of a page's ink: that ink mended, for the signs
     for (_img, pixels, top, bottom, il, x0, x1, ordinal, system_x0) in fix_hbars._iter_stacks(omr):
+        if id(pixels) not in mended:
+            mended[id(pixels)] = (pixels, mend_screened_ink(np.asarray(pixels, dtype=bool)))
         xs = fix_hbars._merged_bar_xs(pixels, top, bottom, x0, x1, il,
                                       medians.get(ordinal, 0), head=x0 == system_x0)
         for x in _touched_barlines(pixels, top, il, x0, x1, head=x0 == system_x0):
@@ -2693,7 +2747,7 @@ def merged_bars(omr: Path) -> dict[int, list[int]]:
         # a two-bar repeat sign stands on the barline between the two
         # bars it fills; one in the middle of a stack marks a barline the
         # engine merged over (the sign's slashes hide it)
-        for cx, n in repeat_signs(pixels, top, il, x0, x1):
+        for cx, n in repeat_signs(mended[id(pixels)][1], top, il, x0, x1):
             if n == 2 and x0 + 2 * il < cx < x1 - 2 * il \
                     and not any(abs(cx - x) < 2 * il for x in xs):
                 xs = sorted(xs + [int(round(cx))])
@@ -2718,8 +2772,7 @@ def read_chart(omr: Path) -> list[dict]:
         import io
         for name in _sheets(z):
             root = ET.fromstring(z.read(f"{name}/{name}.xml").decode("utf-8", "replace"))
-            ink = np.asarray(Image.open(io.BytesIO(
-                z.read(f"{name}/BINARY.png"))).convert("L")) < 128
+            ink = sheet_ink(z, name)
             sheet = Sheet(ink, root)
             inside[name] = staff_words(sheet)
             labels[name] = kit_labels(sheet)
@@ -2904,6 +2957,16 @@ def fill_repeats(chart: list[dict]) -> None:
     both bars it covers, and the bars repeated must have the same
     meter."""
     import copy
+    # a two-bar sign seen from one of its bars only (a dot run into a
+    # staff line on the other side): the bar beside it, on the same
+    # line and empty, is its other half
+    for a, b in zip(chart, chart[1:]):
+        if a["sheet"] != b["sheet"] or abs(a["bar"]["top"] - b["bar"]["top"]) > 2 * a["bar"]["il"]:
+            continue
+        if a.get("repeat") is None and b.get("repeat") == (2, 1) and not a["strikes"]:
+            a["repeat"] = (2, 0)
+        elif a.get("repeat") == (2, 0) and b.get("repeat") is None and not b["strikes"]:
+            b["repeat"] = (2, 1)
     i = 0
     while i < len(chart):
         rep = chart[i].get("repeat")

@@ -250,16 +250,24 @@ it on a piece before calling it done. Found with it, and fixed in
 Still seen in the app view, not fixed:
 - One-staff parts with a run of repeat signs draw correctly in the app
   (checked with a four-bar run): leave them as they are.
-- Aladdin - Percussion 1: the page is full of TWO-bar repeat signs (two
-  slashes, a "2" above, drawn in one wide bar that stands for two). The
-  engine reads one of them as a one-bar sign and the rest as empty bars,
-  and counts each as one bar, so the part has empty bars and a wrong bar
-  count from bar 3 on. Needs its own detector (slashes + "2" in a bar
-  with no notes) that writes two bars per sign. Not started.
-- Beethoven quartet parts: `<fTrem> element has invalid number of
-  descendants` came from half-written two-note tremolos (a start with no
-  stop, or a stop alone). The half mark is dropped; all four parts now
-  load with no such error.
+- Aladdin - Percussion 1 goes to the drum reader, and its trouble was
+  the scan, not the signs: it was printed through a halftone screen, so
+  every head is a sponge of pinholes and every stem a dotted line. The
+  reader found 59 of about 330 heads. `drum_ink.mend_screened_ink` now
+  repairs such a scan before reading (only when it has 12 or more
+  pinholes per 10 000 ink pixels: clean print has under 6, Aladdin 69),
+  and the two-bar sign search is wider (slashes up to 2 interlines
+  apart, far dot up to 3 interlines into the next bar, a sign seen from
+  one side pairs with the empty bar beside it, never at a line start).
+  Strikes read 307 -> 680, two-bar signs filled 6 -> 16. Same change
+  fixed four two-bar signs in Libertango and dropped three false signs
+  in El Gato Montes; the other eleven cached drum parts read bar for
+  bar as before.
+  Still wrong in Aladdin: about half the bars do not add up (the count
+  of such bars is NOT a quality measure, an empty bar adds up), boxed
+  numbers land a bar or two early from 15 on, bars 22-34 are shaky.
+  El Cumbanchero - Bongos (270 pinholes) reads 0 bars: no systems found
+  at all, not looked at.
 - Charles Aznavour - Percussion 1 as the replay writes it is NOT what an
   upload gets. `tests/replay.py` runs with the chart-kind routing off
   (`routing=False`), so every drum part in the replay set goes down the
