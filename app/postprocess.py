@@ -1132,6 +1132,10 @@ def _drop_renderer_traps(tree) -> int:
                 keep.add(id(shift))
         for measure, direction, dtype, shift in shifts:
             if id(shift) in keep:
+                # MuseScore pairs a start with the next stop of its number
+                # on any staff: the engine numbers a bracket on the lower
+                # staff 1 as well, and the two then take each other's ends
+                shift.set("number", (direction.findtext("staff") or "1").strip())
                 continue
             dtype.remove(shift)
             if len(dtype) == 0:

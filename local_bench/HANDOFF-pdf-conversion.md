@@ -145,13 +145,21 @@ Danzon:
   our file. MuseScore draws it on every lone bar rest as soon as a file
   holds any `<multiple-rest>` (checked with a 9-bar test file). It shows
   only in the comparison render; what the app's viewer does is unchecked.
-- 8vb lines under the bass staff are WRITTEN (fourth session): 24
-  brackets, notes under them an octave down
-  (`cross_staff.find_ottavas(below=True)`, `_place_low_ottavas`). Every
-  hit was looked at on the page; page 7 of the render checked. A few
-  short brackets are still missed (page 6 line 2 right end, page 9
-  lines 3 and 5), and a bracket with no hook is taken only when it runs
-  to the line's end.
+- Ottava lines WRITTEN (fourth session): 22 "8vb" brackets under the
+  bass staff and 14 "8va" over the treble staff (there was 1), notes
+  under them moved an octave. `cross_staff.find_ottavas` now reads thin
+  dashes, a hook turned up (`below=True`), a bracket with no hook that
+  runs on to the next line, and tells "8va" from "8vb" by the last
+  letter's ascender (`_letter_rise`), which decides whose a line between
+  two systems is. Every hit was looked at on the page; render pages 5, 7
+  and 10 checked. Every bracket is numbered by its staff
+  (`postprocess._drop_renderer_traps`): MuseScore pairs a start with the
+  next stop of its number on any staff and drew them at the wrong bars.
+- Not read there: an "8va" over the LOWER staff (page 12, bars 328-343),
+  a 2-dash "8vb" at a line's end (bar 244), and the words "(80a)",
+  "(8m)", "17a" the engine left where a bracket now stands. Bars 149-160
+  are drawn an octave lower than printed under their bracket (the
+  engine's heads; not looked into).
 - Still wrong there: "Poco piu mosso" reads "Poco mosso J :"; slurs run
   too long on pages 2 and 8.
 - Voice timing changed 10 bars (113, 115, 117, 167, 171, 175, 340, 344,
@@ -210,8 +218,8 @@ Questions waiting for Ronen:
 ## Suggested order
 
 1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).
-2. Danzon: the short 8vb brackets still missed, long slurs, "Poco piu
-   mosso".
+2. Danzon: the "8va" over the lower staff, bars 149-160 an octave low,
+   long slurs, "Poco piu mosso".
 3. Counts over repeat-bar signs; copyright footers.
 4. A device check of the multirest marker and credits in the app.
 5. Ask about `main` and deploy.

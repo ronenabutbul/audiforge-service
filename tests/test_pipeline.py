@@ -1923,6 +1923,8 @@ def test_open_shift_on_one_staff_does_not_take_the_other_staffs_stop():
     kept = [(s.get("type"), d.findtext("staff")) for d in tree.getroot().iter("direction")
             for s in d.iter("octave-shift")]
     assert kept == [("up", "2"), ("stop", "2")], kept
+    # and each is numbered by its staff, whatever number it came with
+    assert {s.get("number") for s in tree.getroot().iter("octave-shift")} == {"2"}
 
 
 def test_clef_change_the_export_missed_is_taken_from_homr():

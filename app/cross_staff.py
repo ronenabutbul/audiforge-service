@@ -930,6 +930,9 @@ OTTAVA_DASH_W = (0.3, 1.3)
 OTTAVA_DASH_H = 0.6
 OTTAVA_GAP = 1.2
 OTTAVA_DASHES = 4
+OTTAVA_B_RISE = 0.2
+# a bracket that goes on in the next line stops this close to the line's end
+OTTAVA_RUN_ON = 4.0
 
 
 def _holes(mask) -> int:
@@ -940,7 +943,9 @@ def _holes(mask) -> int:
     return 0 if hierarchy is None else sum(1 for h in hierarchy[0] if h[3] != -1)
 
 
-def find_ottavas(ink, ps: _ProjectSystem, below: bool = False) -> list[tuple[float, float]]:
+def find_ottavas(ink, ps: _ProjectSystem, below: bool = False,
+                 limit: float | None = None,
+                 edge: float | None = None) -> list[tuple[float, float]]:
     """(left, right) page x of every complete 8va bracket over the system's
     top staff: a figure 8 (two closed loops, 1.2 to 3 interlines tall) at
     the left of a dashed line, the line closed at its right end by a short
@@ -949,7 +954,13 @@ def find_ottavas(ink, ps: _ProjectSystem, below: bool = False) -> list[tuple[flo
     an 8vb or a 15ma, is then not on the ink.
 
     With `below`, the 8vb brackets under the bottom staff: the same shape
-    with the hook turned up."""
+    with the hook turned up. A bracket with no hook that runs to the
+    line's end goes on in the next line (which opens with its own "(8)")
+    and is taken to the end. Between two systems the hook says whose
+    the line is (down: the system below, up: the one above), so with
+    `edge`, the page y of the neighbouring system's staff on that side,
+    the whole gap is searched. A line with no hook is taken only on this
+    side of `limit`, the y halfway to that neighbour."""
     import cv2
     import numpy as np
     if not ps.staff_tops or not ps.stacks:
@@ -961,6 +972,10 @@ def find_ottavas(ink, ps: _ProjectSystem, below: bool = False) -> list[tuple[flo
     if below:
         bottom = ps.staff_tops[-1] + 4 * il
         y0, y1 = int(bottom + 1 * il), int(bottom + 9 * il)
+        if edge is not None:
+            y1 = max(y1, int(edge - il))
+    elif edge is not None:
+        y0 = min(y0, int(edge + il))
     left = max(0, left)
     region = ink[y0:y1, left:right].astype(np.uint8)
     if region.size == 0:
@@ -970,7 +985,7 @@ def find_ottavas(ink, ps: _ProjectSystem, below: bool = False) -> list[tuple[flo
     dashes = sorted(c for c in comps
                     if OTTAVA_DASH_W[0] * il <= c[2] <= OTTAVA_DASH_W[1] * il
                     and c[3] <= OTTAVA_DASH_H * il
-                    and c[4] >= (0.25 if below else 0.6) * c[2] * c[3])
+                    and c[4] >= 0.25 * c[2] * c[3])
     runs: list[list] = []
     for d in dashes:
         for run in runs:
@@ -983,34 +998,73 @@ def find_ottavas(ink, ps: _ProjectSystem, below: bool = False) -> list[tuple[flo
             runs.append([d])
     out = []
     for run in runs:
-        if len(run) < OTTAVA_DASHES:
+        if len(run) < OTTAVA_DASHES - 1:
             continue
+        short = len(run) < OTTAVA_DASHES  # taken only with its 8 and its hook
         yc = sum(d[1] + d[3] / 2 for d in run) / len(run)
         start, end = run[0][0], run[-1][0] + run[-1][2]
-        y_start = y_end = yc
-        if below:  # a long line on a leaning page: its height at each end
-            y_start = sum(d[1] + d[3] / 2 for d in run[:3]) / 3
-            y_end = sum(d[1] + d[3] / 2 for d in run[-3:]) / 3
+        # a long line on a leaning page: its height at each end
+        y_start = sum(d[1] + d[3] / 2 for d in run[:3]) / len(run[:3])
+        y_end = sum(d[1] + d[3] / 2 for d in run[-3:]) / len(run[-3:])
         # the hook may carry the last dash with it (one glyph, an L turned over)
         hooks = [c for c in comps if c[2] <= OTTAVA_DASH_W[1] * il
                  and abs(c[0] - end) <= OTTAVA_GAP * il
                  and (c[3] >= 0.5 * il and c[1] <= y_end - 0.4 * il
                       and y_end - 0.3 * il <= c[1] + c[3] <= y_end + 0.3 * il if below
-                      else c[3] >= 0.8 * il and c[1] <= yc + 0.3 * il
-                      and c[1] + c[3] >= yc + 0.7 * il)]
+                      else c[3] >= 0.5 * il and c[1] + c[3] >= y_end + 0.4 * il
+                      and y_end - 0.3 * il <= c[1] <= y_end + 0.3 * il)]
         eights = [c for c in comps
                   if c[0] + c[2] < start and start - (c[0] + c[2]) <= 3.5 * il
                   and 1.2 * il <= c[3] <= 3 * il and c[1] <= y_start <= c[1] + c[3] + 0.3 * il
                   and _holes(labels[c[1] - y0:c[1] - y0 + c[3],
                                     c[0] - left:c[0] - left + c[2]] == c[5])
                   in ((1, 2) if below else (2,))]
+        rise = _letter_rise(labels, comps, eights, start, left, y0) if eights else None
+        # "8vb" ends in a letter with an ascender, "8va" does not (measured
+        # on Danzon: 0.33 to 0.44 interlines against 0): a line of the
+        # other kind belongs to the neighbouring system
+        named = None if rise is None else rise >= OTTAVA_B_RISE * il
+        if named is not None and named != below:
+            continue
         if hooks and eights:
             out.append((min(c[0] for c in eights), max(c[0] + c[2] for c in hooks)))
-        elif below and eights and end >= ps.stacks[-1][1] - 2 * il:
-            # no hook: the bracket runs on to the next line, which opens
-            # with its own "(8vb)"
+        elif eights and not short and end >= ps.stacks[-1][1] - OTTAVA_RUN_ON * il and (
+                named is not None or limit is None
+                or (yc < limit if below else yc > limit)):
+            # no hook: the bracket runs on to the next line
             out.append((min(c[0] for c in eights), float(ps.stacks[-1][1])))
     return out
+
+
+def _letter_rise(labels, comps, eights, start, left, y0):
+    """How much higher the last letter after a bracket's 8 stands than the
+    first, in pixels: "vb" ends in a letter with an ascender, "va" does
+    not. Brackets round the mark (taller than the 8) are left out. None
+    when no letters stand between the 8 and the line."""
+    import numpy as np
+    eight = max(eights, key=lambda c: c[0])
+    x0, x1 = eight[0] + eight[2], start
+    letters = [c for c in comps if x0 - 2 <= c[0] and c[0] + c[2] <= x1 + 2
+               and c[3] < 0.95 * eight[3] and c[1] + c[3] > eight[1] and c[1] < eight[1] + eight[3]
+               and c[2] * c[3] > 12]
+    if not letters:
+        return None
+    lo, hi = min(c[0] for c in letters), max(c[0] + c[2] for c in letters)
+    if hi - lo < 6:
+        return None
+    tops = {}
+    for c in letters:
+        mask = labels[c[1] - y0:c[1] - y0 + c[3], c[0] - left:c[0] - left + c[2]] == c[5]
+        for k in range(c[2]):
+            rows = np.where(mask[:, k])[0]
+            if len(rows):
+                tops[c[0] + k] = min(tops.get(c[0] + k, 10 ** 9), c[1] + rows[0])
+    mid = (lo + hi) / 2
+    first = [y for x, y in tops.items() if x < mid]
+    last = [y for x, y in tops.items() if x >= mid]
+    if not first or not last:
+        return None
+    return min(first) - min(last)
 
 
 def _octave_shift(kind: str, voice: str | None, staff: str = "1"):
@@ -1019,7 +1073,9 @@ def _octave_shift(kind: str, voice: str | None, staff: str = "1"):
     reader binds a direction with no voice to the staff's own."""
     direction = ET.Element("direction", {"placement": "above" if staff == "1" else "below"})
     dtype = ET.SubElement(direction, "direction-type")
-    ET.SubElement(dtype, "octave-shift", {"type": kind, "size": "8"})
+    # numbered by staff: MuseScore pairs a start with the next stop of its
+    # number, and unnumbered brackets on two staves get each other's ends
+    ET.SubElement(dtype, "octave-shift", {"type": kind, "size": "8", "number": staff})
     if voice:
         ET.SubElement(direction, "voice").text = voice
     ET.SubElement(direction, "staff").text = staff
@@ -1064,19 +1120,31 @@ def place_ottavas(result_path: Path, omr_path: Path | None) -> int:
         # 8vb under the bottom staff. A courtesy signature after the last
         # barline is a stack of the project and no bar of the result.
         exported, project = _systems(root), _project_systems(Path(omr_path))
+        halfway: dict[tuple, tuple] = {}
+        key = lambda sy: (sy.sheet, sy.staff_tops[0] if sy.staff_tops else None)
+        for a, b in zip(project, project[1:]):
+            if a.sheet == b.sheet and a.staff_tops and b.staff_tops:
+                low, high = a.staff_tops[-1] + 4 * a.il, b.staff_tops[0]
+                halfway[key(a)] = halfway.get(key(a), (None, None, None, None))[:2] + (
+                    (low + high) / 2, high)
+                halfway[key(b)] = ((low + high) / 2, low, None, None)
         for measures, ps in zip(exported, project) if len(exported) == len(project) else []:
             bars = [(float(st.get("left")), float(st.get("right")))
                     for st in ps.system.findall("stack") if st.get("special") != "CAUTIONARY"]
             if len(ps.staff_ids) < 2 or len(bars) != len(measures):
                 continue
             placed += _place_low_ottavas(
-                measures, ps, bars, find_ottavas(ink(archive, ps.sheet), ps, below=True))
+                measures, ps, bars, find_ottavas(ink(archive, ps.sheet), ps, below=True,
+                                                 limit=halfway.get(key(ps), (None,) * 4)[2],
+                                                 edge=halfway.get(key(ps), (None,) * 4)[3]))
         for measures, ps in pairs:
             if len(ps.staff_ids) < 2:
                 continue
             ink(archive, ps.sheet)
             tenth = ps.il / 10
-            spans = find_ottavas(ink_of[ps.sheet], ps)
+            spans = find_ottavas(ink_of[ps.sheet], ps,
+                                 limit=halfway.get(key(ps), (None,) * 4)[0],
+                                 edge=halfway.get(key(ps), (None,) * 4)[1])
             touched: set[int] = set()
             for start, end in spans:
                 under = []
