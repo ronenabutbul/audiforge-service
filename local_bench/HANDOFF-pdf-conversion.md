@@ -375,6 +375,41 @@ Sixth session additions (2026-11-30, later):
   Side Story ("poco a poco rit." now read right). Baseline: `replay14`.
 - Tests: 135.
 
+- The Abba differences, checked against the pages and fixed:
+  - Tempo marks (`fix_hbars.detect_tempo_marks`): tesseract lists sparse
+    text in no reading order, and the code took "the word before the
+    number" as its "=". Flugelhorn 1 lost "= 136" at bar 55 (the "="
+    came after the number); Trombone 1 (MS) got tempo 146 (the bar
+    number at the margin, an accent's "=" 250 px away listed before
+    it). Now: an "=" ending just left of the number (up to 2 il) and
+    overlapping it in height. Centre distance is too strict: the note
+    glyph read into "d=" makes that word tall (Alto Sax "= 100").
+  - Boxed numbers: the boxed "90" in Flugelhorn 1 is right. Four more
+    were missing there (70, 80, 135, 155). `chord_names.Names.boxes`
+    looked for the frame's top side in single pixel rows, broken on a
+    ragged scan: now over the line's thickness. `page_words._digit_text`
+    called a figure wider than 0.715 of its height "two touching"; a
+    bold "8" is 0.72 and box figures in the cache reach 0.76: limit now
+    0.8. Flugelhorn 1 has every box 5..170; Clarinet 1 +5, Trombone 1
+    +10, Aznavour +3. A frame holding an "=" (Brit Olam, "note = 67")
+    is a metronome mark, not a bar number.
+  - Boxed LETTERS (A, B, D, E, O, P in the Adele parts, D/E/I in Brit
+    Olam) are read as digits by `boxed_numbers` ("0", "8", "5", "1"):
+    harmless so far because they fail the bar-number check and the
+    letters are placed by another route, but worth knowing.
+  - Adele - Trombone 1 (MS), bars 30-47: NOT tesseract. `fix_structure`
+    (bar-count repair, `anchor_repair`) inserts six empty bars on page 1
+    the page does not print (after bars 1, 6, 12, 26); with it off the
+    page is right (126 bars both ways, since later steps make up the
+    count elsewhere). It counts stacks from the Audiveris project while
+    the notes are homr's, and reads margin bar numbers that drift.
+    It fires in about half the replay pieces (see `restoring` in the
+    replay logs). Tried running it after the H-bar step: worse (Beethoven
+    Violin 2 lost 25 bars, Flugelhorn 1 (MS) 20). OPEN: needs each
+    insert checked against its page before any change.
+  Baseline: `replay17`.
+- Tests: 137.
+
 ## Suggested order
 
 1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).

@@ -223,10 +223,15 @@ class Names:
             # a stem, a barline or an accent may touch the frame: the frame
             # is the longest run of ink along its top row, down to the
             # longest run along its left side
+            # (the side is as thick as the frame's line: a ragged scan
+            # breaks any single row of it)
+            band = edge_of(il)
             row = next((r for r in range(min(len(g), int(0.5 * il) + 1))
-                        if max((b - a for a, b in _runs(g[r])), default=0) >= 1.6 * il), None)
+                        if max((b - a for a, b in _runs(g[r:r + band].any(axis=0))),
+                               default=0) >= 1.6 * il), None)
             if row is not None:
-                a0, b0 = max(_runs(g[row]), key=lambda r: r[1] - r[0])
+                a0, b0 = max(_runs(g[row:row + band].any(axis=0)),
+                             key=lambda r: r[1] - r[0])
                 col = g[row:, a0:a0 + edge_of(il)].any(axis=1)
                 down = next((b for a, b in _runs(col) if a == 0), 0)
                 if down >= 1.6 * il:

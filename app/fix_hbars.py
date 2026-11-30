@@ -1798,11 +1798,21 @@ def detect_tempo_marks(omr_path: Path) -> list[tuple[int, int, int, int]]:
                     # "@=160") or the "=" stands alone before the number.
                     m = re.search(r"[=]\s*(\d{2,3})\D*$", text)
                     if m is None:
-                        if not re.fullmatch(r"\d{2,3}", text) or i == 0:
+                        if not re.fullmatch(r"\d{2,3}", text):
                             continue
-                        px, _py, pw, _ph, ptext = words[i - 1]
-                        if not ptext.endswith("=") or x - (px + pw) > 2 * il:
+                        # The "=" just left of the number on its own line.
+                        # Not the word before it in tesseract's list: sparse
+                        # text comes in no reading order, so that word may
+                        # be an accent further along the staff, or miss
+                        # the "=" that is there.
+                        signs = [
+                            w for w in words
+                            if w[4].endswith("=")
+                            and -0.5 * il <= x - (w[0] + w[2]) <= 2 * il
+                            and w[1] < y + h and y < w[1] + w[3]]
+                        if not signs:
                             continue
+                        px = max(signs, key=lambda w: w[0])[0]
                         m = re.match(r"(\d{2,3})", text)
                         x = px - int(1.5 * il)
                     bpm = int(m.group(1))

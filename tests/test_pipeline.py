@@ -3538,6 +3538,44 @@ def test_time_signature_edge_in_the_header_is_no_barline():
     assert starts == printed, starts
 
 
+def test_tempo_number_needs_the_equals_sign_beside_it():
+    """tesseract lists sparse text in no reading order. The "=" of a
+    metronome mark may come after its number in the list, and the "="
+    before a bar number at the margin may be an accent a quarter of a
+    line away (Abba Gold: "136" lost at bar 55, bar number 146 taken
+    for a tempo)."""
+    from app import fix_hbars
+    system = ('<system>' + _staff_xml(1, 200)
+              + '<stack left="100" right="900"/></system>')
+    omr = _project(scratch("tempo-equals") / "p.omr", [system])
+    real = fix_hbars._ocr_tsv
+    try:
+        # Number first, its "=" listed after it: a mark.
+        fix_hbars._ocr_tsv = lambda image: [
+            (560, 60, 60, 30, "136"), (520, 68, 20, 14, "=")]
+        assert [m[3] for m in fix_hbars.detect_tempo_marks(omr)] == [136]
+        # An "=" listed just before the number but far along the line: none.
+        fix_hbars._ocr_tsv = lambda image: [
+            (434, 51, 97, 29, "="), (177, 81, 54, 24, "146")]
+        assert fix_hbars.detect_tempo_marks(omr) == []
+    finally:
+        fix_hbars._ocr_tsv = real
+
+
+def test_boxed_numbers_on_a_rough_scan_and_framed_tempo_marks():
+    """Abba Gold - Flugelhorn 1 prints a boxed number every five bars,
+    5 to 170. Four were lost: a frame whose top side is ragged (70, 135,
+    155) and a bold "8" as wide as two figures (80). Brit Olam frames a
+    metronome mark, "note = 67": that is no bar number."""
+    from app import page_words
+    work = replay.RESULTS / "audiveris" / "work"
+    omr = sorted((work / "Abba Gold - Flugelhorn 1").glob("*.omr"))[0]
+    numbers = sorted(int(b[3]) for b in page_words.boxed_numbers(omr))
+    assert numbers == list(range(5, 175, 5)), numbers
+    omr = sorted((work / "Brit Olam - Piccolo (MS)").glob("*.omr"))[0]
+    assert "67" not in [b[3] for b in page_words.boxed_numbers(omr)]
+
+
 def main() -> int:
     wanted = sys.argv[1:]
     tests = [(name, fn) for name, fn in globals().items()

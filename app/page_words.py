@@ -113,7 +113,8 @@ def _digit_text(mask: np.ndarray) -> str:
     canvas = np.full((h + 40, w + 40), 255, np.uint8)
     canvas[20:20 + h, 20:20 + w][mask] = 0
     image = Image.fromarray(canvas)
-    wide = w > 1.3 * 0.55 * h       # two figures touching
+    # two figures touching; one bold figure is up to 0.76 of its height
+    wide = w > 0.8 * h
     reads = [ocr(image.resize((int(image.width * k), int(image.height * k)), Image.LANCZOS),
                  not wide, "0123456789") for k in (1, 2)]
     if wide:
@@ -340,6 +341,11 @@ def boxed_numbers(omr_path: Path) -> list[tuple]:
                 for b in names.boxes():
                     inside = [p for p in b["inside"] if p["h"] >= 0.8 * il]
                     if not inside:
+                        continue
+                    # A level bar among the figures is an "=": a metronome
+                    # mark set in a frame, its note the "figure" before it.
+                    if any(p["w"] >= 0.5 * il and p["h"] <= 0.4 * p["w"]
+                           for p in b["inside"]):
                         continue
                     # figure by figure, loops deciding (see _digit_text)
                     text = "".join(_digit_text(names.lab[p["y"]:p["y"] + p["h"],
