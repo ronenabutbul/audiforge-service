@@ -1061,7 +1061,8 @@ _BRACKET_ENDS = (ENDING_START, ENDING_STOP, ENDING_OPEN)
 
 
 def numbers_for_bars(omr_path: Path, hbars: list[dict], bars: list[int],
-                     measures: int) -> list[int] | None:
+                     measures: int, wrote: dict[int, int] | None = None
+                     ) -> list[int] | None:
     """Printed number of every stack, for a score that wrote only the
     stacks in `bars` (ordinals, reading order) and has `measures`
     measures. `fix_hbars.stack_numbers` counts every stack at least
@@ -1072,7 +1073,11 @@ def numbers_for_bars(omr_path: Path, hbars: list[dict], bars: list[int],
 
     A stack holding two printed bars counts for two only if the score
     wrote two, which the measure total settles. None when no reading of
-    the stacks adds up to the score: the caller's numbering then stands."""
+    the stacks adds up to the score: the caller's numbering then stands.
+
+    `wrote`: measures the score wrote for each stack, when the caller
+    counted them itself (a stack it split at a two-bar repeat sign is two
+    bars that no reading here knows of). It is tried first."""
     standard = stack_numbers(omr_path, hbars)
     if not standard:
         return None
@@ -1083,7 +1088,8 @@ def numbers_for_bars(omr_path: Path, hbars: list[dict], bars: list[int],
     as_printed = [c if s in kept else 0 for s, c in enumerate(counts)]
     one_each = [0 if s not in kept else rests.get(s, 1) if s in rests else 1
                 for s in range(len(counts))]
-    for reading in (as_printed, one_each):
+    own = [wrote.get(s, 0) for s in range(len(counts))] if wrote else None
+    for reading in ([own] if own else []) + [as_printed, one_each]:
         if sum(reading) == measures:
             numbers, n = [], 1
             for c in reading:

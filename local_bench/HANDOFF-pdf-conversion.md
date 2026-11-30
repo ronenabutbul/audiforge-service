@@ -263,9 +263,18 @@ Still seen in the app view, not fixed:
   fixed four two-bar signs in Libertango and dropped three false signs
   in El Gato Montes; the other eleven cached drum parts read bar for
   bar as before.
+  Marks were also landing early in any part with a stack split at a
+  two-bar sign: `numbers_for_bars` could not make its count match the
+  score and gave up ("road map: the bars written do not add up"). The
+  writer now hands it the measures it wrote per stack (`wrote`).
+  Aladdin's boxed 7, 15, 45, 53, 69, 77, 111 sit on their bars;
+  Hallelujah's dynamics moved one bar to where the page has them;
+  Libertango's dynamics went from 13-18 bars early to ONE BAR LATE
+  (f printed at 73 is written at 74, pp at 105 written at 106): not
+  solved, look there next.
   Still wrong in Aladdin: about half the bars do not add up (the count
-  of such bars is NOT a quality measure, an empty bar adds up), boxed
-  numbers land a bar or two early from 15 on, bars 22-34 are shaky.
+  of such bars is NOT a quality measure, an empty bar adds up), bars
+  22-34 are shaky, boxed "24" reads as "2".
   El Cumbanchero - Bongos (270 pinholes) reads 0 bars: no systems found
   at all, not looked at.
 - Charles Aznavour - Percussion 1 as the replay writes it is NOT what an

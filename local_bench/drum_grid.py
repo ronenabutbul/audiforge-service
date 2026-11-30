@@ -2873,7 +2873,8 @@ def place_fermatas(omr_path: Path, out: Path, crops: list[dict],
 
 
 def apply_structure(work_dir: Path, out: Path, omr: Path,
-                    hbars: list[dict], ink_marks: list | None = None) -> None:
+                    hbars: list[dict], ink_marks: list | None = None,
+                    wrote: dict[int, int] | None = None) -> None:
     """Give the drum score the same structure the melodic pipeline builds:
     printed tempo, repeat barlines and voltas, and rehearsal letters placed
     by their pixel position."""
@@ -2907,7 +2908,7 @@ def apply_structure(work_dir: Path, out: Path, omr: Path,
         written = len(ET.parse(out).getroot().find("part").findall("measure"))
         numbers = numbers_for_bars(
             omr, hbars, [c["stack"] for c in bar_crops(omr)
-                         if c["stack"] not in dropped], written)
+                         if c["stack"] not in dropped], written, wrote=wrote)
         if numbers is None:
             print("  road map: the bars written do not add up to the page's "
                   "stacks; marks placed by the multirest count alone",
@@ -2938,7 +2939,12 @@ def apply_structure(work_dir: Path, out: Path, omr: Path,
             # place them again by the bars this score wrote: the standard
             # count runs one bar late after every stack the score dropped
             # (the sliver after a closing double barline)
-            placed = _place_rehearsals_by(omr, out, hbars, ink_marks, numbers)
+            # after a pickup (measure 0) every stack's measure is one lower
+            # than the count from 1 that `numbers_for_bars` makes
+            head = ET.parse(out).getroot().find("part").find("measure")
+            late = 1 if wrote and head is not None and head.get("number") == "0" else 0
+            placed = _place_rehearsals_by(omr, out, hbars, ink_marks,
+                                          [n - late for n in numbers])
         _mend_boxed_numbers(out)
     else:
         placed = place_rehearsals(omr, out, hbars)
@@ -3158,8 +3164,13 @@ def main():
                    meters=meters, tempos=tempos, printed=printed,
                    symbols=[c.get("time_symbol") for c in crops],
                    pickups=pickups)
+    # measures written per stack: a stack split at a two-bar repeat sign
+    # is two, and only this count knows it
+    wrote: dict[int, int] = {}
+    for gi, c in enumerate(crops):
+        wrote[c["stack"]] = wrote.get(c["stack"], 0) + rest_bars.get(gi, 1)
     apply_structure(work_dir, out, omr, hbars,
-                    ink_marks if "--ink" in sys.argv else None)
+                    ink_marks if "--ink" in sys.argv else None, wrote=wrote)
     words = place_words(omr, out, crops, rest_bars)
     from structure_marks import segno_coda_on_barlines
     segno_coda_on_barlines(out)
