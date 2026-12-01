@@ -3038,7 +3038,8 @@ def main():
             if first is not None and not first["problem"] and first["strikes"]:
                 crops[0] = dict(crops[0], pickup=False)
                 print("  first bar fills its meter: not a pickup", flush=True)
-        ink_marks = boxed_marks(omr)
+        from drum_ink import settle_boxed_numbers
+        ink_marks = settle_boxed_numbers(omr, boxed_marks(omr))
         slivers = sliver_bars(omr) - set(rest_counts)
         crops = [c for c in crops if c["stack"] not in slivers]
         # A stack that holds two printed bars is two measures. Which of

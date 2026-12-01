@@ -219,29 +219,32 @@ class Names:
         for p in self.parts:
             if p["w"] < 1.6 * il or p["h"] < 1.6 * il:
                 continue
-            g = self.lab[p["y"]:p["y"] + p["h"], p["x"]:p["x"] + p["w"]] == p["i"]
+            whole = self.lab[p["y"]:p["y"] + p["h"], p["x"]:p["x"] + p["w"]] == p["i"]
             # a stem, a barline or an accent may touch the frame: the frame
             # is the longest run of ink along its top row, down to the
-            # longest run along its left side
-            # (the side is as thick as the frame's line: a ragged scan
-            # breaks any single row of it)
-            band = edge_of(il)
-            row = next((r for r in range(min(len(g), int(0.5 * il) + 1))
-                        if max((b - a for a, b in _runs(g[r:r + band].any(axis=0))),
-                               default=0) >= 1.6 * il), None)
-            if row is not None:
-                a0, b0 = max(_runs(g[row:row + band].any(axis=0)),
-                             key=lambda r: r[1] - r[0])
-                col = g[row:, a0:a0 + edge_of(il)].any(axis=1)
-                down = next((b for a, b in _runs(col) if a == 0), 0)
-                if down >= 1.6 * il:
-                    g = g[row:row + down, a0:b0]
-                    p = dict(p, x=p["x"] + a0, y=p["y"] + row, w=b0 - a0, h=down)
+            # longest run along its left side. One clean row is tried
+            # first; on a ragged scan no single row of the side is whole,
+            # and the side is taken over its line's thickness (which also
+            # catches whatever touches the frame, hence second).
             edge = edge_of(il)
-            sides = (g[:edge].any(axis=0).mean(), g[-edge:].any(axis=0).mean(),
-                     g[:, :edge].any(axis=1).mean(), g[:, -edge:].any(axis=1).mean())
-            if min(sides) > 0.85:
-                frames.append(p)
+            for band in (1, edge):
+                g, q = whole, p
+                row = next((r for r in range(min(len(g), int(0.5 * il) + 1))
+                            if max((b - a for a, b in _runs(g[r:r + band].any(axis=0))),
+                                   default=0) >= 1.6 * il), None)
+                if row is not None:
+                    a0, b0 = max(_runs(g[row:row + band].any(axis=0)),
+                                 key=lambda r: r[1] - r[0])
+                    col = g[row:, a0:a0 + edge].any(axis=1)
+                    down = next((b for a, b in _runs(col) if a == 0), 0)
+                    if down >= 1.6 * il:
+                        g = g[row:row + down, a0:b0]
+                        q = dict(p, x=p["x"] + a0, y=p["y"] + row, w=b0 - a0, h=down)
+                sides = (g[:edge].any(axis=0).mean(), g[-edge:].any(axis=0).mean(),
+                         g[:, :edge].any(axis=1).mean(), g[:, -edge:].any(axis=1).mean())
+                if min(sides) > 0.85:
+                    frames.append(q)
+                    break
         out = []
         for f in frames:
             inside = [p for p in self.parts if p["i"] != f["i"]

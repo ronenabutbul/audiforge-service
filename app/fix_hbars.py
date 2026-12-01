@@ -1308,10 +1308,12 @@ def reconcile(result_path: Path, hbars: list[dict],
             # the run, exactly that many: they are bars of their own, not
             # part of a rest that came out short. What the rest lacks goes
             # in before them.
+            held = False    # the silent bars after the rest are in the run
             if h["read"] and stack_sounds is not None and 0 < marked < count:
                 after = _plain_silence_after(h["stack"], hbars_by_stack, stack_sounds)
                 if after and length == marked + after:
                     length = marked
+                    held = True
             # The page shows one printed rest; every bar of it is a whole
             # bar of silence. An engine may have written a quarter rest
             # or a fermata there, and a renderer will not fold that into
@@ -1323,8 +1325,14 @@ def reconcile(result_path: Path, hbars: list[dict],
                 ET.SubElement(note, "rest", measure="yes")
                 ET.SubElement(note, "duration").text = str(durations[start])
             if length < count:
+                # The run ends inside this rest. Silent bars the page
+                # prints after it (a "1" over a whole rest each side of
+                # a time change) were then lost with the rest's tail:
+                # they go in too.
+                tail = (_plain_silence_after(h["stack"], hbars_by_stack, stack_sounds)
+                        if h["read"] and stack_sounds is not None and not held else 0)
                 at = list(part).index(measures[start + length - 1]) + 1
-                for k in range(count - length):
+                for k in range(count - length + tail):
                     part.insert(at + k, _rest_measure(durations[start]))
             elif h["read"] and stack_sounds is not None:
                 # A rest of N bars is N bars once. An engine that misread

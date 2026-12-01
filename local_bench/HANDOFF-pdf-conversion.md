@@ -419,8 +419,35 @@ Sixth session additions (2026-11-30, later):
     before the 2-bar rest, and only one of the two single-bar rests
     round the 2/4 change. OPEN: the 2/4 bar is dropped by the notes'
     engine; the old insert hid it without putting it in the right place.
-  Baseline: `replay18`.
-- Tests: 137.
+    FIXED (`fix_hbars.reconcile`): when the run of silent bars ends
+    inside a rest, the silent bars the page prints right after it were
+    lost with the rest's tail; they are put in too (not when the run
+    already holds them). Trombone 1 (MS) now matches all 172 reference
+    bars (173 bars: the empty bar 103 the page does not print is still
+    there, OPEN). Alto Sax 1,2 (both), Clarinet 1 (171 of 171) and
+    Adele Trumpet 1 (MS) each gained one matching bar; none got worse.
+- Boxed bar numbers in drum parts (`drum_ink.settle_boxed_numbers`,
+  called from `drum_grid`): several readings of each box with the frame
+  rubbed out (the frame's sides read as a "1"), frames the first pass
+  missed added from `page_words.boxed_numbers`, and the run of readings
+  that rises in step with the bars kept. Charts whose numbers already
+  rise in step are untouched. Checked on the pages: Aladdin reads all
+  13 boxes (was "2" for 24, "10" for 104, "18" for 128, 61 and 87
+  missing); Hallelujah opens with a 12-bar rest and box 13 over an
+  8-bar rest, as printed (was 2 and 18), and gains box 77; Star Wars
+  loses five false marks (plain and circled bar numbers 49, 50, 114,
+  136, 262 read as "3"/"1"); Abba Drum Set gains 135. The other nine
+  drum parts are byte-identical.
+  `chord_names.Names.boxes` now tries one clean row for the frame's top
+  first and the thick band only if that fails: the band alone lost
+  boxes 30 and 45 in Abba Drum Set.
+  OPEN in Aladdin: boxed 35 is read but not placed (it stands above a
+  line of text, more than 10 interlines over the staff); the first
+  4-bar rest at "Gently" comes out as 5 from bar 99 (the page has a
+  fermata bar 99, then 4 + 4 from 100): a bar is missing between 87
+  and 104 and the rest absorbs it.
+  Baseline: `replay20`; drum outputs scratch `ala/all_new6`.
+- Tests: 137, plus `test_convert_any.py` (2).
 
 ## Suggested order
 

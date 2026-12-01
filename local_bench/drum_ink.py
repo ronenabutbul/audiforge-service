@@ -2600,6 +2600,127 @@ def boxed_marks(omr: Path) -> list[tuple[int, int, int, str]]:
     return out
 
 
+def _box_readings(page, x: int, y: int, il: float) -> dict[str, int]:
+    """{reading: votes} of the boxed number centred at (x, y), read from
+    the page several ways. The crop holds the frame, whose sides read as
+    a "1" before or after the number: each reading also stands without
+    them, at half weight."""
+    import io
+    import subprocess
+    from PIL import Image, ImageFilter
+    from chord_names import TESSERACT
+    crop = page.crop((int(x - 3.2 * il), int(y - 2.2 * il),
+                      int(x + 3.2 * il), int(y + 2.2 * il)))
+    # the frame's sides are straight and longer than any stroke of a
+    # figure: rubbed out, with whatever lies outside them
+    dark = (np.asarray(crop) < 128).astype(np.uint8)
+    flat = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((1, int(2.2 * il)), np.uint8))
+    upright = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((int(2.6 * il), 1), np.uint8))
+    rows, cols = np.flatnonzero(flat.any(axis=1)), np.flatnonzero(upright.any(axis=0))
+    mid_y, mid_x = dark.shape[0] // 2, dark.shape[1] // 2
+    top = max((r for r in rows if r < mid_y), default=0)
+    foot = min((r for r in rows if r > mid_y), default=dark.shape[0])
+    left = max((c for c in cols if c < mid_x), default=0)
+    right = min((c for c in cols if c > mid_x), default=dark.shape[1])
+    keep = np.zeros_like(dark)
+    keep[top:foot, left:right] = dark[top:foot, left:right]
+    keep &= ~cv2.dilate(flat | upright, np.ones((3, 3), np.uint8))
+    crop = Image.fromarray(((1 - np.pad(keep, int(il))) * 255).astype(np.uint8))
+    big = crop.resize((crop.width * 4, crop.height * 4), Image.LANCZOS)
+    soft = big.filter(ImageFilter.GaussianBlur(3))
+    hard = big.filter(ImageFilter.GaussianBlur(4)).point(lambda v: 255 if v > 150 else 0)
+    votes: dict[str, int] = {}
+    for img, psm in ((crop, "7"), (crop, "8"), (soft, "8"), (hard, "7"), (hard, "8")):
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        text = subprocess.run(
+            [TESSERACT, "stdin", "stdout", "--psm", psm,
+             "-c", "tessedit_char_whitelist=0123456789"],
+            input=buf.getvalue(), capture_output=True).stdout.decode().strip()
+        if not text.isdigit():
+            continue
+        votes[text] = votes.get(text, 0) + 2
+        for bare in {text[1:] if text.startswith("1") else "",
+                     text[:-1] if text.endswith("1") else "",
+                     text[1:-1] if text.startswith("1") and text.endswith("1") else ""}:
+            if bare:
+                votes[bare] = votes.get(bare, 0) + 1
+    return {t: v for t, v in votes.items() if len(t) <= 3 and not t.startswith("0")}
+
+
+def settle_boxed_numbers(omr: Path, marks: list[tuple[int, int, int, str]]
+                         ) -> list[tuple[int, int, int, str]]:
+    """Boxed bar numbers made to agree with the page's own order. A
+    boxed number is the number of its bar: down the page the numbers
+    rise, and by at least the bars between two boxes. On a rough scan
+    one reading gives "2" for 24 and "3S" for 35; several readings of
+    each box are taken, frames the first pass missed are added, and the
+    run of readings that rises in step with the bars and has the most
+    votes is kept. A box with no reading that fits loses its number.
+    Marks that are letters, and charts whose numbers already rise in
+    step, come back unchanged."""
+    import io
+    from PIL import Image
+    root_dir = str(Path(__file__).resolve().parent.parent)
+    if root_dir not in sys.path:
+        sys.path.append(root_dir)     # page_words imports through `app.`
+    from app.page_words import boxed_numbers as plain_boxes
+    marks = list(marks)
+    items = []          # [mark index, bar ordinal, {reading: votes}]
+    ordinal = 0
+    plain = plain_boxes(omr)
+    with zipfile.ZipFile(omr) as z:
+        for index, name in enumerate(_sheets(z)):
+            root = ET.fromstring(z.read(f"{name}/{name}.xml").decode("utf-8", "replace"))
+            bars = page_layout(root)
+            page = None
+            for sheet, x, y, text, box in plain:
+                cx, cy = x, (box[1] + box[3]) // 2
+                if sheet == index and not any(
+                        m[0] == index and abs(m[1] - cx) < 60 and abs(m[2] - cy) < 60
+                        for m in marks):
+                    marks.append((index, cx, cy, "?"))
+            for k, (sheet, x, y, text) in enumerate(marks):
+                if sheet != index or not any(c.isdigit() for c in text + "0" * (text == "?")):
+                    continue
+                near = [(abs(b["x0"] - x), n) for n, b in enumerate(bars)
+                        if 0 < b["top"] - y < 10 * b["il"]]
+                if not near or min(near)[0] >= 4 * bars[min(near)[1]]["il"]:
+                    continue
+                if page is None:
+                    page = Image.open(io.BytesIO(z.read(f"{name}/BINARY.png"))).convert("L")
+                votes = _box_readings(page, x, y, bars[min(near)[1]]["il"])
+                if text.isdigit():
+                    votes[text] = votes.get(text, 0) + 2
+                items.append([k, ordinal + min(near)[1], votes])
+            ordinal += len(bars)
+    items.sort(key=lambda it: it[1])
+    first = [int(marks[k][3]) if marks[k][3].isdigit() else None for k, _o, _v in items]
+
+    def fits(a, b):     # (ordinal, number) pairs, a before b
+        return b[1] > a[1] and b[1] - a[1] >= b[0] - a[0] - 1
+    if all(n is not None for n in first) and all(
+            fits((items[i][1], first[i]), (items[i + 1][1], first[i + 1]))
+            for i in range(len(items) - 1)) and len(marks) == len(set(marks)) \
+            and not any(m[3] == "?" for m in marks):
+        return marks
+    # best[(i, reading)] = (votes, chain) over boxes up to i, box i kept
+    best: dict[tuple[int, int], tuple[int, tuple]] = {}
+    for i, (_k, at, votes) in enumerate(items):
+        for text, v in votes.items():
+            n = int(text)
+            if n < at:      # a bar's number is never under its place
+                continue
+            prev = [(pv, chain) for (j, m), (pv, chain) in best.items()
+                    if j < i and fits((items[j][1], m), (at, n))]
+            pv, chain = max(prev, default=(0, ()), key=lambda c: c[0])
+            best[(i, n)] = (pv + v, chain + ((i, n),))
+    chosen = dict(max(best.values(), default=(0, ()), key=lambda c: c[0])[1])
+    for i, (k, _at, _votes) in enumerate(items):
+        marks[k] = (*marks[k][:3], str(chosen[i]) if i in chosen else "?")
+    return [m for m in marks if m[3] != "?"]
+
+
 def boxed_numbers(omr: Path, marks: list[tuple[int, int, int, str]]) -> dict[int, int]:
     """{bar ordinal: printed measure number} from boxed bar numbers: the
     box stands over the barline that opens its bar."""
@@ -2612,7 +2733,7 @@ def boxed_numbers(omr: Path, marks: list[tuple[int, int, int, str]]) -> dict[int
                 if sheet != index or not text.isdigit():
                     continue
                 near = [(abs(b["x0"] - x), k) for k, b in enumerate(bars)
-                        if 0 < b["top"] - y < 8 * b["il"]]
+                        if 0 < b["top"] - y < 10 * b["il"]]
                 if near and min(near)[0] < 4 * bars[min(near)[1]]["il"]:
                     out[ordinal + min(near)[1]] = int(text)
             ordinal += len(bars)
