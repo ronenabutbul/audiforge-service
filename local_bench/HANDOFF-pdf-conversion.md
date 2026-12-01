@@ -461,8 +461,15 @@ Sixth session additions (2026-11-30, later):
   Trumpet 1 (MS) (114 -> 112), Alto Sax 1,2 (MS) and Beethoven Violin 2
   each lose matching bars; nothing gains. The graft's alignment needs
   the rests already in place. Still OPEN; the fix has to be inside
-  `reconcile` (do not pad before a rest when a graft will follow), not
-  in the step order.
+  `reconcile`, not in the step order.
+  ALSO TRIED AND REJECTED: removing the next "?" filler bar when the
+  graft puts a bar back. Same losses as the reorder, bar for bar. And
+  the diagnosis behind it was wrong: bar 103 is NOT a "?" filler, it is
+  homr's own whole-rest bar (type "whole", not measure="yes") that
+  `reconcile` keeps as "a rest printed before the multirest" because
+  the rest's marker stands one bar later. The "?" at bar 85 is a
+  different, correct filler. Next step if taken up: count the page's
+  bars 84-118 against the output one by one before touching code.
   Baseline: `replay22`; drum outputs scratch `ala/all_new9`.
 - Tests: 137, plus `test_convert_any.py` (2).
 
