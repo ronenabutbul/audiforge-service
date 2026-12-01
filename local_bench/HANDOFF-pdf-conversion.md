@@ -470,6 +470,16 @@ Sixth session additions (2026-11-30, later):
   the rest's marker stands one bar later. The "?" at bar 85 is a
   different, correct filler. Next step if taken up: count the page's
   bars 84-118 against the output one by one before touching code.
+- Libertango "pp" (bar 1) and "mf" (bar 33), still OPEN, measured:
+  Audiveris recorded nothing at either place (the "pp" is filed as
+  lyrics ":= -"). `drum_grid._same_glyph` could find them from the
+  chart's own "pp" (grade 0.689) and "mf" (0.509), but only glyphs
+  graded 0.75 or more become templates, and the match at the two
+  places is 0.669 and 0.612 against a threshold of 0.7. Lowering
+  `_SURE_GRADE` to 0.5 alone finds neither and breaks Star Wars (two
+  "ff" lost, three "pp" invented) and adds two "mf" to Take Five:
+  REJECTED. Both numbers would have to drop together; not done without
+  cropping every new hit in all 13 drum parts.
   Baseline: `replay22`; drum outputs scratch `ala/all_new9`.
 - Tests: 137, plus `test_convert_any.py` (2).
 
