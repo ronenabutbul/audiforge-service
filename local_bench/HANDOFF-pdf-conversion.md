@@ -483,6 +483,24 @@ Sixth session additions (2026-11-30, later):
   Baseline: `replay22`; drum outputs scratch `ala/all_new9`.
 - Tests: 137, plus `test_convert_any.py` (2).
 
+- ROUTING, found by Ronen on 2026-12-01 (local service built from
+  `integrate`): Shem Tov Levi - Electric Piano went to `partitura.py`
+  (`chart kind: score (0.9)`: two staves per system), not the piano
+  pipeline. Result: 2 parts, 270 bars, 1606 notes, no chord names,
+  credits or multirests, against 1 part, 230 bars, 2077 notes, 142
+  chord names from the pipeline. Every piano part went that way. The
+  rule dates from 2026-11-17 (`19cc2be`). ALL the Shem Tov and Danzon
+  work in this file was judged through `refinish.py` / `replay.py`,
+  which run with routing OFF: the same trap as the drum parts, the
+  other way round. FIXED in `chart_kind.kind`: every system one part
+  of two staves, no percussion clef -> "melodic" (0.9). `--eval`
+  35/35. NOT yet run through the service itself.
+  Also: the upload will ask the user the kind (`/upload` already takes
+  `kind`); brief for the web editor agent in
+  `local_bench/BRIEF-upload-kind-for-web-editor.md`.
+  RULE: before calling any piece good, check which reader an upload
+  gets: `chart_kind.py "<work dir>"` or `convert_any.py --json`.
+
 ## Suggested order
 
 1. Shem Tov page 4, the remaining misreads (110, 112, 122, 131-141).

@@ -50,6 +50,11 @@ def features(omr: Path) -> dict:
             f["chord_names"] += len(re.findall(r'role="ChordName"', x))
             for shape in re.findall(r'<clef[^>]*shape="(\w+)"', x):
                 f["perc_clefs" if shape.startswith("PERCUSSION") else "clefs"] += 1
+            # systems that are one instrument on two braced staves
+            for system in re.findall(r"<system .*?</system>", x, re.S):
+                parts = re.findall(r"<part .*?</part>", system, re.S)
+                if len(parts) == 1 and parts[0].count("<staff ") == 2:
+                    f["grand"] += 1
     return dict(f)
 
 
@@ -116,6 +121,14 @@ def kind(omr_path) -> tuple[str, float, str]:
     if per_staff < 2 and clefs < 0.2 and not names:
         return "melodic", 0.1, ev + "; no music found (text page?)"
     unpitched = perc > 0.3 or keys < 0.15
+    if f.get("grand", 0) == S and not f.get("perc_clefs"):
+        # A piano part: ONE instrument on two staves. The score reader
+        # (partitura) is for several instruments; it writes the two staves
+        # as two parts and has no chord names, credits, multirests or
+        # endings. The pipeline reads a grand staff as one part with all of
+        # those (Shem Tov Levi - Electric Piano: 2053 notes and 142 chord
+        # names against 1606 and none).
+        return "melodic", 0.9, ev + "; one instrument on two staves"
     if staves >= 1.4:
         if keys < 0.1:
             return "drum", round(0.6 + 0.3 * (perc > 0.3), 2), ev + "; several staves, no keys"
@@ -160,10 +173,10 @@ SET = SCRATCH / "out" / "chords" / "set"
 # Drums + Timpani mixes a pitched staff in, so it is a "score".
 TRUTH = {
     "Abba Gold - Conductor (1)": "score", "Abba Gold - Score (assembled)": "score",
-    "Arik Einstein - Piano": "score", "Bacchanale - Piano": "score",
-    "California Dreamin_ - Conductor": "score", "Danzón Nº 2 - Piano": "score",
+    "Arik Einstein - Piano": "melodic", "Bacchanale - Piano": "melodic",
+    "California Dreamin_ - Conductor": "score", "Danzón Nº 2 - Piano": "melodic",
     "Heal the World - Conductor": "score", "Jackson 5 Medley- Conductor": "score",
-    "Shem Tov Levi - Electric Piano": "score", "West Side Story - Drums + Timpani": "score",
+    "Shem Tov Levi - Electric Piano": "melodic", "West Side Story - Drums + Timpani": "score",
     "Abba Gold - Drum Set": "drum", "Adele - Drum Set": "drum", "Aladdin - Percussion 1": "drum",
     "All About That Bass - Drum Set": "drum", "Avihu Medina - Drum Set": "drum",
     "Charles Aznavour - Percussion 1": "drum", "El Cumbanchero - Bongos": "drum",
