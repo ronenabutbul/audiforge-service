@@ -455,7 +455,14 @@ Sixth session additions (2026-11-30, later):
   a bar before the 2-bar rest because a bar homr skipped earlier is put
   back only afterwards ("missing-bar graft" runs after "H-bar
   reconciliation"), so the rest's target index is one ahead of the
-  file. Running the graft first is the thing to try.
+  file. Running the graft first was TRIED AND REJECTED (replay, against
+  `corpus/ref`): the extra bar goes (172 bars) but a real one goes with
+  it (match 172 -> 171), and Abba Trombone 1 (166 -> 164), Adele
+  Trumpet 1 (MS) (114 -> 112), Alto Sax 1,2 (MS) and Beethoven Violin 2
+  each lose matching bars; nothing gains. The graft's alignment needs
+  the rests already in place. Still OPEN; the fix has to be inside
+  `reconcile` (do not pad before a rest when a graft will follow), not
+  in the step order.
   Baseline: `replay22`; drum outputs scratch `ala/all_new9`.
 - Tests: 137, plus `test_convert_any.py` (2).
 
