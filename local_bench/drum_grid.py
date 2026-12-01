@@ -2007,7 +2007,7 @@ def _place_rehearsals_by(omr: Path, out: Path, hbars: list[dict],
     from fix_hbars import _REHEARSAL_NUMBER, _REHEARSAL_VALUE, _locate_marks
     marks = [m for m in marks
              if _REHEARSAL_VALUE.match(m[3]) or _REHEARSAL_NUMBER.match(m[3])]
-    at = _locate_marks(omr, hbars, marks, numbers=numbers)
+    at = _locate_marks(omr, hbars, marks, numbers=numbers, far=True)
     tree = ET.parse(out)
     measures = tree.getroot().find("part").findall("measure")
     for m in measures:

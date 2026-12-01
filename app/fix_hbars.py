@@ -2105,7 +2105,8 @@ def _locate_marks(omr_path: Path, hbars: list[dict],
                   marks: list[tuple[int, int, int, object]],
                   band: str = "above", containing: bool = False,
                   slack_il: float = 2.0,
-                  numbers: list[int] | None = None) -> list[tuple[int, object]]:
+                  numbers: list[int] | None = None,
+                  far: bool = False) -> list[tuple[int, object]]:
     """The printed measure number each page mark sits over.
 
     `marks` are (sheet ordinal, x, y, value); the value is carried
@@ -2153,6 +2154,20 @@ def _locate_marks(omr_path: Path, hbars: list[dict],
             pixels = np.asarray(Image.open(io.BytesIO(
                 z.read(f"{sheet}/BINARY.png"))).convert("L")) < 128
             sheet_marks = [m for m in marks if m[0] == sheet_of[sheet]]
+            # `far`, for rehearsal marks only: a boxed number beside
+            # "Bright Swing" with the kit's words under it stands higher
+            # than 8 interlines. One that no system on the page holds in
+            # that band is looked for up to 11. (Words must not: one
+            # printed under a staff would go to the system below.)
+            far_marks = set()
+            if band == "above" and far:
+                staves = [st.findall("lines/line") for st in
+                          (sy.find(".//staff") for sy in root.iter("system"))
+                          if st is not None and len(st.findall("lines/line")) >= 5]
+                for m in sheet_marks:
+                    tops = [_staff_at(ls, m[1]) for ls in staves]
+                    if not any(t - 2 * (b - t) < m[2] < t for t, b in tops):
+                        far_marks.add(m[:3])
             for system in root.iter("system"):
                 staff = system.find(".//staff")
                 lines = staff.findall("lines/line") if staff is not None else []
@@ -2165,7 +2180,8 @@ def _locate_marks(omr_path: Path, hbars: list[dict],
                 for _, mx, my, value in sheet_marks:
                     top, bottom = _staff_at(lines, mx)
                     il = (bottom - top) / 4
-                    in_band = ((top - 8 * il < my < top) if band == "above"
+                    reach = 11 if (sheet_of[sheet], mx, my) in far_marks else 8
+                    in_band = ((top - reach * il < my < top) if band == "above"
                                else (top - il < my < bottom + il) if band == "staff"
                                else (bottom < my < bottom + 6 * il))
                     if not in_band:
@@ -2224,7 +2240,8 @@ def _measure_index_by_number(measures) -> dict[int, int]:
 def _place_marks(omr_path: Path, result_path: Path, hbars: list[dict],
                  marks: list[tuple[int, int, int, str]], make_direction,
                  replaces, band: str = "above", skip_if=None,
-                 containing: bool = False, at_end: bool = False) -> int:
+                 containing: bool = False, at_end: bool = False,
+                 far: bool = False) -> int:
     """Put page marks into the score by the printed bar they sit over.
 
     `marks` are (sheet ordinal, x, y, value); `make_direction(value)`
@@ -2232,7 +2249,7 @@ def _place_marks(omr_path: Path, result_path: Path, hbars: list[dict],
     existing directions are earlier placements of the same kind and
     must go first. The direction opens its bar, or closes it when
     `at_end` (a hairpin's stop). Returns marks placed."""
-    placed_at = _locate_marks(omr_path, hbars, marks, band, containing)
+    placed_at = _locate_marks(omr_path, hbars, marks, band, containing, far=far)
     if not placed_at:
         return 0
     tree = ET.parse(result_path)
@@ -2301,7 +2318,7 @@ def place_rehearsals(omr_path: Path, result_path: Path, hbars: list[dict],
         return any(dt.find("rehearsal") is not None
                    for dt in direction.findall("direction-type"))
 
-    return _place_marks(omr_path, result_path, hbars, marks, make, replaces)
+    return _place_marks(omr_path, result_path, hbars, marks, make, replaces, far=True)
 
 
 # A coda sign is a ring with a cross through it, and the cross's arms span

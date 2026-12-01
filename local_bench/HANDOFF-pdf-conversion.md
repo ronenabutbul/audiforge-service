@@ -441,12 +441,22 @@ Sixth session additions (2026-11-30, later):
   `chord_names.Names.boxes` now tries one clean row for the frame's top
   first and the thick band only if that fails: the band alone lost
   boxes 30 and 45 in Abba Drum Set.
-  OPEN in Aladdin: boxed 35 is read but not placed (it stands above a
-  line of text, more than 10 interlines over the staff); the first
-  4-bar rest at "Gently" comes out as 5 from bar 99 (the page has a
-  fermata bar 99, then 4 + 4 from 100): a bar is missing between 87
-  and 104 and the rest absorbs it.
-  Baseline: `replay20`; drum outputs scratch `ala/all_new6`.
+  Aladdin, two more (both FIXED): boxed 35 stands above a line of
+  text, over 8 interlines above the staff; a rehearsal mark no system
+  holds within 8 is now looked for up to 11 (`_locate_marks(far=True)`,
+  rehearsal marks ONLY: with words it moved "cresc."/"rall." to the
+  system below in ten melodic parts). The bar missing before "Gently"
+  was a barline on the line of box 87 that the screened scan breaks
+  into dots: `merged_bars` now looks for touched barlines on the
+  mended ink. The rest there is 4 + 4 from bar 100, as printed. All 13
+  boxes stand on their own bar numbers. The other 12 drum parts and
+  all 27 replay pieces are unchanged by these two.
+  OPEN, Abba Trombone 1 (MS) empty bar 103: `fix_hbars.reconcile` pads
+  a bar before the 2-bar rest because a bar homr skipped earlier is put
+  back only afterwards ("missing-bar graft" runs after "H-bar
+  reconciliation"), so the rest's target index is one ahead of the
+  file. Running the graft first is the thing to try.
+  Baseline: `replay22`; drum outputs scratch `ala/all_new9`.
 - Tests: 137, plus `test_convert_any.py` (2).
 
 ## Suggested order

@@ -2869,7 +2869,10 @@ def merged_bars(omr: Path) -> dict[int, list[int]]:
             mended[id(pixels)] = (pixels, mend_screened_ink(np.asarray(pixels, dtype=bool)))
         xs = fix_hbars._merged_bar_xs(pixels, top, bottom, x0, x1, il,
                                       medians.get(ordinal, 0), head=x0 == system_x0)
-        for x in _touched_barlines(pixels, top, il, x0, x1, head=x0 == system_x0):
+        # (on the mended ink: a screened scan breaks a barline into dots
+        # no stroke can be followed down; a clean scan is unchanged by it)
+        for x in _touched_barlines(mended[id(pixels)][1], top, il, x0, x1,
+                                   head=x0 == system_x0):
             if not any(abs(x - q) < 2 * il for q in xs):
                 xs = sorted(xs + [x])
         # a two-bar repeat sign stands on the barline between the two
