@@ -50,7 +50,33 @@ def test_boxed_numbers_on_a_rough_scan() -> None:
         assert got == want, (piece, got)
 
 
+def test_drum_staff_without_engine_clef() -> None:
+    """Heal the World - Conductor prints its drum staff with an open box
+    for a clef and "drumset" over the first bar, no name in the margin;
+    Audiveris read no clef there and the staff came out a pitched "Part 4".
+    It is drums, named from the word. West Side Story - Drums + Timpani
+    prints "Percussion" over a cue on the timpani staff, which has no key
+    signature either: the timpani stay pitched. Abba Gold - Conductor's
+    margin-named Drumset stays drums and no other staff turns."""
+    import partitura
+    for piece, want in (
+            ("Heal the World - Conductor",
+             [("Part 1", "pitched"), ("Part 2", "pitched"), ("Part 3", "pitched"), ("Drumset", "drums")]),
+            ("West Side Story - Drums + Timpani", [("TIMPANI", "pitched"), ("DRUMS", "drums")]),
+            ("Abba Gold - Conductor (1)", [("Band", "pitched"), ("Drumset", "drums"), ("Perc.", "line")])):
+        omrs = sorted((BENCH / "results" / "convert" / piece).glob("*.omr"))
+        if not omrs:
+            print(f"SKIP {piece}")
+            continue
+        systems, pages = partitura.read_layout(omrs[0])
+        parts = partitura.number_staves(systems, pages)
+        assert [(p.name, p.kind) for p in parts] == want, (piece, [(p.name, p.kind) for p in parts])
+        if piece.startswith("Heal"):
+            assert "percussion clef in the ink in 16 of 16" in parts[3].why, parts[3].why
+
+
 if __name__ == "__main__":
     test_routing()
     test_boxed_numbers_on_a_rough_scan()
+    test_drum_staff_without_engine_clef()
     print("ok")

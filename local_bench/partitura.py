@@ -585,6 +585,7 @@ class Part:
     name: str
     slots: list[int]                 # indices into the score's staff list
     kind: str                        # "pitched", "drums", "line"
+    why: str = ""                    # the signs that made a staff drums (`_drum_staves`)
 
 
 def _margin_names(system: System, root: ET.Element) -> list[tuple[float, str]]:
@@ -727,9 +728,11 @@ def number_staves(systems: list[System], pages: dict) -> list[Part]:
             or (len(group) == 1 and _unpitched_name(name)) else "pitched"
         parts.append(Part(name, group, kind))
         k = group[-1] + 1
+    labels = _drum_staves(systems, pages, parts)
     for n, p in enumerate(parts):
         if not p.name:
-            p.name = _ocr_margin(model, model.staves[p.slots[0]], pages[model.name][0]) or f"Part {n + 1}"
+            p.name = _ocr_margin(model, model.staves[p.slots[0]], pages[model.name][0]) \
+                or labels.get(n, "") or f"Part {n + 1}"
     return parts
 
 
@@ -744,6 +747,221 @@ UNPITCHED = re.compile(r"\b(drums?|drum\s*set|drumset|snare|s\.\s*d\.|bass\s*dru
 def _unpitched_name(name: str) -> bool:
     return bool(name) and bool(UNPITCHED.search(name)) and not re.search(r"timp|glock|xyl|vib|marimba|bell",
                                                                          name, re.I)
+
+
+# Words printed at a drum staff inside the system (over its first bar, at an
+# entry): the kit or the drum the line plays. Lyrics are read by Audiveris
+# as lyric items, and "ride", "rim" or "crash" are English words a singer
+# may sing, so a lyric item counts only when it names a drum outright
+# (Heal the World's "drumset" is read as a lyric).
+DRUM_WORD = re.compile(r"^(drum|snare|hi-?hat|cymb|tom-?tom|perc|rim\b|rimshot|ride\b|crash\b|"
+                       r"kick\b|cowbell|brushes)", re.I)
+DRUM_LYRIC = re.compile(r"^(drum|snare|hi-?hat|cymb|tom-?tom|perc)", re.I)
+PITCHED_PERCUSSION = re.compile(r"timp|glock|xyl|vib|marimba|bell", re.I)
+
+
+def _perc_clef_ink(ink: np.ndarray, staff: Staff) -> bool:
+    """A percussion clef printed at the head of the staff, read from the ink
+    (Audiveris often leaves it out, or takes it for a C clef). It is drawn
+    two ways: two thick upright bars over the middle of the staff (Abba
+    Gold), or an open upright box nearly as tall as the staff (Heal the
+    World, California Dreamin'). Either is a pair of uprights of the same
+    height, close together, inside the staff, with nothing right of them:
+    a C clef's two bars have its curls beside them, a repeat sign its
+    dots, a G clef runs out of the staff and a barline stands at the
+    staff's very start."""
+    il, left = staff.il, staff.left
+    top, bot = staff.top(left), staff.bottom(left)
+    ya, yb = max(int(top - 1.5 * il), 0), int(bot + 1.5 * il)
+    strokes: list[dict] = []
+    for x in range(max(int(left - 0.5 * il), 0), min(int(left + 5 * il), ink.shape[1])):
+        run = max(((b - a, a, b) for a, b in _runs(ink[ya:yb, x])), default=(0, 0, 0))
+        if run[0] < 1.5 * il:
+            continue
+        if strokes and strokes[-1]["x1"] == x:
+            s = strokes[-1]
+            s["x1"], s["y0"], s["y1"] = x + 1, min(s["y0"], ya + run[1]), max(s["y1"], ya + run[2])
+        else:
+            strokes.append({"x0": x, "x1": x + 1, "y0": ya + run[1], "y1": ya + run[2]})
+    for a, b in zip(strokes, strokes[1:]):
+        if a["x0"] < left + 0.3 * il or max(a["x1"] - a["x0"], b["x1"] - b["x0"]) > 0.8 * il \
+                or not 0.1 * il <= b["x0"] - a["x1"] <= 1.6 * il \
+                or min(a["y0"], b["y0"]) < top - 0.4 * il or max(a["y1"], b["y1"]) > bot + 0.4 * il \
+                or abs(a["y0"] - b["y0"]) > 0.5 * il or abs(a["y1"] - b["y1"]) > 0.5 * il:
+            continue
+        y0, y1 = int(min(a["y0"], b["y0"])) + 2, int(max(a["y1"], b["y1"])) - 2
+        beside = ink[y0:y1, b["x1"] + 1:int(b["x1"] + 1.0 * il)].copy()
+        thick = max(int(round(0.15 * il)), 2)
+        for yl in staff.ys(left):
+            r = int(round(yl)) - y0
+            beside[max(r - thick, 0):max(r + thick + 1, 0), :] = False
+        if beside.size and beside.mean() <= 0.04:
+            return True
+    return False
+
+
+def _drum_words(system: System) -> list[tuple[Staff, str, tuple[float, float, float, float]]]:
+    """(staff, text, bounds) of the drum words printed at a staff of the
+    system: on it, or above it nearer to it than to the staff above."""
+    out = []
+    inters = system.element.find("sig/inters")
+    five = [s for s in system.staves if s.count == 5]
+    for el in inters.iter() if inters is not None else []:
+        if el.tag not in ("word", "lyric-item"):
+            continue
+        b = el.find("bounds")
+        value = (el.get("value") or "").strip()
+        if b is None or not (DRUM_WORD if el.tag == "word" else DRUM_LYRIC).match(value) \
+                or PITCHED_PERCUSSION.search(value):
+            continue
+        x, y, w, h = (float(b.get(k)) for k in "xywh")
+        cy = y + h / 2
+        for k, s in enumerate(five):
+            if s.top(x) - 0.5 * s.il <= cy <= s.bottom(x) + 0.5 * s.il:
+                out.append((s, value, (x, y, w, h)))
+                break
+            above = five[k - 1].bottom(x) if k else -1e9
+            if s.top(x) - 2.5 * s.il <= cy < s.top(x) and s.top(x) - cy < cy - above:
+                out.append((s, value, (x, y, w, h)))
+                break
+    return out
+
+
+def _word_label(ink: np.ndarray, value: str, box: tuple[float, float, float, float], il: float) -> str:
+    """A drum word as the part's name: read again from the ink (Audiveris
+    read Heal the World's "drumset" as "drumse'"), else as Audiveris read
+    it, with the first letter raised."""
+    x, y, w, h = (int(round(v)) for v in box)
+    text = ""
+    try:
+        from PIL import Image
+        from chord_chart import ocr
+        cut = ink[max(y - 4, 0):y + h + 4, max(x - 6, 0):x + w + 12]
+        pad = int(il)
+        img = Image.fromarray(((1 - np.pad(cut, pad)) * 255).astype(np.uint8))
+        img = img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
+        text = " ".join(ocr(img, False, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.- ").split())
+    except Exception:
+        text = ""
+    if not DRUM_WORD.match(text):
+        text = _clean_name(value)
+    return text[:1].upper() + text[1:]
+
+
+def _drum_staves(systems: list[System], pages: dict, parts: list[Part]) -> dict[int, str]:
+    """Turn a one-staff pitched part into drums when the page shows it is
+    the drum set, though Audiveris found no percussion clef and no drum
+    name stands in the margin (Heal the World prints "drumset" over the
+    staff's first bar and an open box for its clef; Audiveris read the
+    staff as a pitched part with no clef). Every sign is counted over all
+    the systems that show the staff, not one.
+
+    Strong signs, one is enough: a percussion clef in the ink at the head
+    of the staff in at least half of its systems (`_perc_clef_ink`), or a
+    drum word printed at the staff (`_drum_words`). Weak signs, two are
+    needed: no key signature on the staff while every other staff has one
+    in most systems; no clef read by Audiveris on the staff while every
+    other staff has one; more x heads than round ones on the staff
+    (`drum_ink` tells them from the ink, Audiveris takes both for black
+    heads).
+
+    A staff named for a pitched percussion instrument (timpani, mallets)
+    stays pitched. So does a staff that shows a treble, bass or C clef in
+    most of its systems, unless the ink shows a percussion clef: a timpani
+    part may print "Percussion" over a cue (West Side Story) and has no
+    key signature.
+
+    Returns {part index: drum word} for the parts a drum word was found
+    at, to name them when the margin does not."""
+    five = [s for sy in systems for s in sy.staves if s.count == 5]
+    if not five:
+        return {}
+    slots = sorted({s.slot for s in five})
+    shown = {k: sum(s.slot == k for s in five) for k in slots}
+    keyed = {k: 0 for k in slots}
+    cleffed = {k: 0 for k in slots}
+    real_clef = {k: 0 for k in slots}
+    inked = {k: 0 for k in slots}
+    words: dict[int, tuple[str, tuple, str]] = {}
+    candidates = {p.slots[0] for p in parts if p.kind == "pitched" and len(p.slots) == 1
+                  and not PITCHED_PERCUSSION.search(p.name)}
+    for system in systems:
+        ink = pages[system.name][0]
+        _header, keys = _header_key_reads(system)
+        for s in system.staves:
+            if s.count != 5:
+                continue
+            keyed[s.slot] += s.slot in keys
+            cleffed[s.slot] += bool(s.clef)
+            real_clef[s.slot] += s.clef in ("G", "F") or s.clef.startswith("C")
+            if s.slot in candidates:
+                inked[s.slot] += _perc_clef_ink(ink, s)
+        for s, value, box in _drum_words(system):
+            if s.slot in candidates and s.slot not in words:
+                words[s.slot] = (value, box, system.name)
+    # the staves already known not to hold pitched music (a drum or
+    # one-line staff has no key either)
+    known = {j for p in parts if p.kind != "pitched" for j in p.slots}
+    labels: dict[int, str] = {}
+    sheets: dict[str, object] = {}
+    for n, part in enumerate(parts):
+        k = part.slots[0]
+        if k not in candidates:
+            continue
+        others = [j for j in slots if j != k and j not in known]
+        strong = []
+        if inked[k] >= 0.5 * shown[k]:
+            strong.append(f"percussion clef in the ink in {inked[k]} of {shown[k]} systems")
+        clefed = real_clef[k] > 0.5 * shown[k]
+        if k in words and not clefed:
+            strong.append(f"drum word {words[k][0]!r}")
+        weak = []
+        if not clefed:
+            if others and keyed[k] <= 0.1 * shown[k] and all(keyed[j] >= 0.8 * shown[j] for j in others):
+                weak.append(f"no key signature in {shown[k]} systems, the other staves have one")
+            if others and cleffed[k] <= 0.2 * shown[k] and all(cleffed[j] >= 0.8 * shown[j] for j in others):
+                weak.append(f"no clef read in {shown[k] - cleffed[k]} of {shown[k]} systems, "
+                            f"the other staves have one")
+            if len(weak) == 1 and not strong:
+                crosses, round_ = _head_shapes(systems, pages, k, sheets)
+                if crosses > round_ and crosses >= 8:
+                    weak.append(f"{crosses} x heads against {round_} round ones")
+        if strong or len(weak) >= 2:
+            part.kind = "drums"
+            part.why = "; ".join(strong + weak)
+            if k in words:
+                value, box, name = words[k]
+                labels[n] = _word_label(pages[name][0], value, box, _slot_il(systems, k))
+    return labels
+
+
+def _slot_il(systems: list[System], slot: int) -> float:
+    """The interline of the staff in `slot`, over the systems."""
+    return float(np.median([s.il for sy in systems for s in sy.staves if s.slot == slot] or [20.0]))
+
+
+def _head_shapes(systems: list[System], pages: dict, slot: int, sheets: dict) -> tuple[int, int]:
+    """(x heads, round black heads) `drum_ink` finds in the ink of the
+    staff in `slot`, past the head of each system."""
+    import drum_ink
+    crosses = round_ = 0
+    for system in systems:
+        staff = next((s for s in system.staves if s.slot == slot and s.count == 5), None)
+        if staff is None:
+            continue
+        if system.name not in sheets:
+            ink, root = pages[system.name]
+            geos = [_bar_on_staff(s2, b2, st2, False) for s2 in systems if s2.name == system.name
+                    for st2 in s2.staves for b2 in s2.bars]
+            sheets[system.name] = drum_ink.Sheet(ink, root, bars=geos)
+        sheet, il = sheets[system.name], staff.il
+
+        def on(x, y):
+            return staff.left + 3 * il <= x <= staff.right \
+                and staff.top(x) - 2.2 * il <= y <= staff.bottom(x) + 2.2 * il
+        crosses += sum(on(x, y) for x, y in sheet.crosses)
+        round_ += sum(on(x, y) for x, y in sheet.filled)
+    return crosses, round_
 
 
 def _ocr_margin(system: System, staff: Staff, ink: np.ndarray) -> str:
@@ -3085,6 +3303,9 @@ def convert(work: Path, out: Path) -> dict:
     bar_lens = [Fraction(m[0] * 4, m[1]) for m in meters]
     print(f"{len(pages)} sheets, {len(systems)} systems, {n_measures} measures; parts: "
           + "; ".join(f"{p.name} [{p.kind}, staves {p.slots}]" for p in parts), flush=True)
+    for p in parts:
+        if p.why:
+            print(f"  {p.name} read as drums: {p.why}", flush=True)
     stats = {"measures": n_measures, "parts": [p.name for p in parts]}
 
     # percussion staves first: their strikes are the column grid of the bar
