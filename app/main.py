@@ -4,11 +4,13 @@ Mirrors the audiforge/syncsheet conversion contract:
   POST /upload          -> {"id", "status"}
   GET  /status/{id}     -> {"id", "status", "progress", "error", ...}
   GET  /download/{id}   -> MusicXML file (single page) or zip (multi page)
+  GET  /review/{id}     -> where each bar of the result sits on the PDF
   GET  /health          -> {"status": "ok"}
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import queue
@@ -25,7 +27,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pdf2image import convert_from_path
 
-from app import audiveris_local, chart_routing, pipeline, resource_usage
+from app import audiveris_local, chart_routing, pipeline, resource_usage, review_map
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("omr-service")
@@ -218,6 +220,55 @@ def _reader_result_path(job_dir: Path, piece_title: str | None) -> Path:
     return folder / f"{name}.musicxml"
 
 
+def _review_data(job_id: str, job_dir: Path, result_path: Path,
+                 from_reader: bool) -> dict | None:
+    """The bar map `/review` serves for a finished result, or None when
+    there is none to trust (see app/review_map.py).
+
+    A reader writes its own map beside its result (`.measures.json`). On
+    the melodic path the printed bars are read off the project, a
+    multirest standing for its count of measures, and the map is kept
+    only when it lines up with the finished file: that path merges pages,
+    puts back and fills bars, and a bar shifted by one would light the
+    wrong bar on the page. A booklet of several tunes gets none for now."""
+    with jobs_lock:
+        job = dict(jobs[job_id])
+    omr = pipeline.project_file(job_dir)
+    if omr is None:
+        return None
+    if from_reader:
+        mapped = result_path.with_suffix(".measures.json")
+        if not mapped.exists():
+            return None
+        entries = json.loads(mapped.read_text())
+    else:
+        if (job.get("tunes") or 1) > 1:
+            return None
+        from app import fix_hbars, structure_marks
+        entries = review_map.expand_printed(
+            structure_marks.page_measure_map(omr, fix_hbars.detect_hbars(omr)))
+    return review_map.build(entries, review_map.sheets(omr), result_path,
+                            kind=job.get("kind"), engine=job.get("engine"))
+
+
+def _keep_review(job_id: str, job_dir: Path, result_path: Path,
+                 from_reader: bool) -> None:
+    """Build the bar map once, before the job is reported completed, and
+    keep it with the job: the caller fetches it after /download and may
+    delete the job folder right after. A map that cannot be built never
+    fails the job."""
+    try:
+        review = _review_data(job_id, job_dir, result_path, from_reader)
+    except Exception as exc:  # noqa: BLE001 - the result stands without it
+        logger.warning("job %s: no bar map (%s)", job_id, exc)
+        return
+    if review is None:
+        logger.info("job %s: no bar map that lines up with the result", job_id)
+        return
+    logger.info("job %s: bar map of %d bars", job_id, len(review["bars"]))
+    _update_job(job_id, review=review)
+
+
 def _process_job(job_id: str, source: Path):
     job_dir = source.parent
     # The instruments pipeline is the expensive one - two engines over every
@@ -267,9 +318,10 @@ def _process_job(job_id: str, source: Path):
             ok = routing.pop("ok")
             _update_job(job_id, **routing)
             if ok:
+                _update_job(job_id, engine=f"{routing['kind']} reader")
+                _keep_review(job_id, job_dir, reader_out, from_reader=True)
                 _update_job(
                     job_id,
-                    engine=f"{routing['kind']} reader",
                     engine_failures=failures,
                     warnings=routing.get("reader_warnings", []),
                     structure_repair="done",
@@ -323,6 +375,7 @@ def _process_job(job_id: str, source: Path):
         )
         if report["transposed"]:
             _update_job(job_id, transposed=True)
+        _keep_review(job_id, job_dir, result_path, from_reader=False)
 
         _update_job(
             job_id,
@@ -461,7 +514,7 @@ def status(job_id: str):
         job = jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    return {k: v for k, v in job.items() if k != "result_path"}
+    return {k: v for k, v in job.items() if k not in ("result_path", "review")}
 
 
 @app.get("/download/{job_id}")
@@ -480,3 +533,17 @@ def download(job_id: str):
     )
     filename = f"{job.get('piece_title') or result_path.stem}{result_path.suffix}"
     return FileResponse(result_path, media_type=media_type, filename=filename)
+
+
+@app.get("/review/{job_id}")
+def review(job_id: str):
+    """Where each bar of the result sits on the uploaded PDF: one entry
+    per <measure> of the file /download serves, each with its 1-based PDF
+    page and its box as fractions of the page (app/review_map.py). Kept
+    with the job as long as /download serves it. 404 for an unknown or
+    unfinished job, and for one whose map could not be trusted."""
+    with jobs_lock:
+        job = jobs.get(job_id)
+    if job is None or job.get("status") != "completed" or not job.get("review"):
+        raise HTTPException(status_code=404, detail="No bar map for this job")
+    return job["review"]

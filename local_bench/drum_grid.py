@@ -453,11 +453,12 @@ def bar_crops(omr_path: Path) -> list[dict]:
                             "meter": (int(num), int(den)),
                             "symbol": sym,
                         })
-            for system in root.iter("system"):
+            for system_index, system in enumerate(root.iter("system")):
                 staff = system.find(".//staff")
                 lines = staff.findall("lines/line") if staff is not None else []
                 if len(lines) < 2:
                     continue
+                last_lines = system.findall(".//staff")[-1].findall("lines/line")
                 top = float(lines[0].find("point").get("y"))
                 bottom = float(lines[-1].find("point").get("y"))
                 interline = (bottom - top) / max(len(lines) - 1, 1)
@@ -533,8 +534,61 @@ def bar_crops(omr_path: Path) -> list[dict]:
                                   "stack": stack_ordinal,
                                   "meter": meter,
                                   "time_symbol": symbol,
-                                  "pickup": stack.get("special") == "PICKUP"})
+                                  "pickup": stack.get("special") == "PICKUP",
+                                  "page_box": _page_box(sheet, system_index, x0, x1,
+                                                        lines, last_lines or lines)})
     return crops
+
+
+def _line_y(line: ET.Element, x: float) -> float:
+    """Height of an Audiveris staff line at column x (its points joined
+    by straight pieces): a scan that sits crooked has the line higher at
+    one end than the other."""
+    pts = [(float(p.get("x")), float(p.get("y"))) for p in line.findall("point")]
+    if len(pts) == 1 or x <= pts[0][0]:
+        return pts[0][1]
+    for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+        if x <= xb:
+            return ya + (yb - ya) * (x - xa) / ((xb - xa) or 1)
+    return pts[-1][1]
+
+
+def _page_box(sheet: str, system: int, x0: float, x1: float,
+              top_lines: list, bottom_lines: list) -> dict:
+    """Where a printed bar sits on its sheet picture, in the pixel shape
+    of partitura's `.measures.json` (app/review_map.py reads it): from the
+    top line of the system's first staff to the bottom line of its last,
+    the higher and lower of the two ends of the bar."""
+    first, last = top_lines[0], bottom_lines[-1]
+    y_top = min(_line_y(first, x0), _line_y(first, x1))
+    y_bottom = max(_line_y(last, x0), _line_y(last, x1))
+    lines = len(top_lines)
+    interline = (_line_y(top_lines[-1], x0) - _line_y(first, x0)) / max(lines - 1, 1)
+    return {"sheet": int(sheet.split("#")[1]) - 1, "sheet_name": sheet, "system": system,
+            "x0": float(x0), "x1": float(x1), "y_top": y_top, "y_bottom": y_bottom,
+            "interline": interline}
+
+
+def write_measure_map(out: Path, crops: list[dict], inner: dict[int, list[int]],
+                      rest_bars: dict[int, int]) -> int:
+    """`<out>.measures.json`: one pixel entry per measure written, in the
+    order write_musicxml wrote them. A stack that holds two printed bars
+    (`inner`, drum_ink.merged_bars) is cut at the barline between them,
+    and a multirest written as N measures gives N entries on its one
+    printed bar. Returns entries written."""
+    import json
+    entries = []
+    for gi, crop in enumerate(crops):
+        box = dict(crop["page_box"])
+        edges = [box["x0"]] + [float(x) for x in inner.get(crop["stack"], [])] + [box["x1"]]
+        k = crop.get("part", 0)
+        if k + 1 < len(edges):
+            box["x0"], box["x1"] = edges[k], edges[k + 1]
+        for _ in range(rest_bars.get(gi, 1)):
+            entries.append(dict(box, index=len(entries), number=len(entries) + 1,
+                                stack=crop["stack"]))
+    out.with_suffix(".measures.json").write_text(json.dumps(entries, indent=1))
+    return len(entries)
 
 
 def transcribe_local(crops: list[dict], beats: int = 4,
@@ -3203,6 +3257,7 @@ def main():
               flush=True)
     if USAGE["calls"]:
         print(f"  cost: {usage_summary()}", flush=True)
+    write_measure_map(out, crops, inner, rest_bars)
     measures = len(ET.parse(out).getroot().find("part").findall("measure"))
     print(f"wrote {out} — {measures} measures")
 

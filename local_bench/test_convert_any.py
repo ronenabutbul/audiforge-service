@@ -95,7 +95,46 @@ def test_parts_named_at_upload_overrule_the_page() -> None:
         == {2: "pitched", 4: "drums", 5: "drums"}
 
 
+def test_every_reader_writes_one_map_entry_per_measure() -> None:
+    """Each reader writes `<out>.measures.json` beside its result, one
+    pixel entry per <measure> of every part, which the service turns into
+    the web's bar map (app/review_map.py). A printed multi-bar rest is one
+    box and as many entries as the measures it stands for (Adele - Drum
+    Set prints seven)."""
+    import json
+    sys.path.insert(0, str(BENCH.parent))
+    from app import review_map
+    for work, kind in (
+            (BENCH / "results/convert/Heal the World - Conductor", "score"),
+            (BENCH / "results/convert/Adele - Drum Set", "drum"),
+            (BENCH / "results/agents-2026-11-11/chord-owner", "chord")):
+        if not work.exists():
+            print(f"SKIP {work}")
+            continue
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "out.musicxml"
+            s = convert_any.convert_any(work, out, kind)
+            assert s["ok"], s
+            entries = json.loads(out.with_suffix(".measures.json").read_text())
+            assert len(entries) == s["measures"], (work.name, len(entries), s["measures"])
+            omr = convert_any.find_omr(work)
+            review = review_map.build(entries, review_map.sheets(omr), out, kind)
+            assert review is not None, work.name
+            assert all(b["box"] for b in review["bars"]), work.name
+            if kind == "score":
+                # the web's own conversion of this job put bar 1 here
+                assert review["bars"][0]["page"] == 1
+                assert all(abs(a - b) < 0.02 for a, b in
+                           zip(review["bars"][0]["box"], [0.07, 0.12, 0.34, 0.23])), \
+                    review["bars"][0]
+            if kind == "drum":
+                rests = [b for b in review["bars"] if b["index"] and
+                         b["box"] == review["bars"][b["index"] - 1]["box"]]
+                assert rests, "no multirest shares its box"
+
+
 if __name__ == "__main__":
+    test_every_reader_writes_one_map_entry_per_measure()
     test_routing()
     test_boxed_numbers_on_a_rough_scan()
     test_drum_staff_without_engine_clef()

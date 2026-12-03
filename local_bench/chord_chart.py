@@ -29,6 +29,7 @@ converted chart opens there as an editable chart.
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import statistics
@@ -869,6 +870,7 @@ def convert(omr: Path, out: Path, verbose: bool = False, overlay: str | None = N
             stack0 += sum(len(el.findall("stack")) for el in root.iter("system"))
             for k, sy in enumerate(got):
                 sy["page"], sy["first_on_page"] = page, k == 0
+                sy["sheet_name"], sy["on_sheet"] = name, k
             pages.append((ink, got))
             systems += got
     meta = meta or {"title": "", "subtitle": "", "composer": "", "part": ""}
@@ -892,11 +894,13 @@ def convert(omr: Path, out: Path, verbose: bool = False, overlay: str | None = N
     _settle_signatures(systems, problems)
     meta["clef"] = systems[0]["clef"]
     bars = []
+    boxes = []                                      # one per bar written, for the bar map
     for sy in systems:
         fresh = True
         for b in sy["bars"]:
             if b["skip"]:
                 continue
+            boxes.append(_page_box(sy, b))
             b["new_system"], b["new_page"] = fresh, fresh and sy["first_on_page"] and sy["page"] > 0
             b["mode"] = mode
             fresh = False
@@ -912,6 +916,7 @@ def convert(omr: Path, out: Path, verbose: bool = False, overlay: str | None = N
                                new_system=b["new_system"] and k == 0,
                                new_page=b["new_page"] and k == 0)
                     bars.append(one)
+                boxes += [boxes[-1]] * (b["multirest"] - 1)
                 continue
             b["multirest"] = None
             b["empty"] = not b["items"]
@@ -932,6 +937,8 @@ def convert(omr: Path, out: Path, verbose: bool = False, overlay: str | None = N
     meta.update(beats=first["time"][0], beat_type=first["time"][1], fifths=first["key"])
     write_musicxml(bars, meta, out)
     structure = place_structure(omr, out, _stack_numbers(omr, bars))
+    out.with_suffix(".measures.json").write_text(json.dumps(
+        [dict(box, index=i, number=i + 1) for i, box in enumerate(boxes)], indent=1))
     if overlay:
         draw_overlay(pages, overlay)
     return {"bars": len(bars), "chords": chords, "unread": unread, "problems": sorted(problems),
@@ -939,6 +946,18 @@ def convert(omr: Path, out: Path, verbose: bool = False, overlay: str | None = N
             "names": [[c.get("text", "?" + c.get("unread", "")) for c in
                        sorted(b["chords"], key=lambda c: c["x"])] for b in bars],
             "marks": [(n, m["text"]) for n, b in enumerate(bars, 1) for m in b["marks"]]}
+
+
+def _page_box(sy: dict, bar: dict) -> dict:
+    """Where a printed bar sits on its sheet picture, in the pixel shape
+    of partitura's `.measures.json` (app/review_map.py reads it): the
+    staff from its top line to its bottom one, the higher and lower of
+    the bar's two ends, so a crooked scan's bar is not cut short."""
+    s, x0, x1 = sy["system"], bar["x0"], bar["x1"]
+    return {"sheet": int(sy["sheet_name"].split("#")[1]) - 1, "sheet_name": sy["sheet_name"],
+            "system": sy["on_sheet"], "x0": float(x0), "x1": float(x1),
+            "y_top": min(s.top(x0), s.top(x1)), "y_bottom": max(s.bottom(x0), s.bottom(x1)),
+            "interline": float(s.il)}
 
 
 def _stack_numbers(omr: Path, bars: list[dict]) -> list[int]:

@@ -382,6 +382,68 @@ def test_routing_switched_off_is_todays_path():
 
 
 # --------------------------------------------------------------------------- #
+# The bar map the web reads (GET /review/{id})
+# --------------------------------------------------------------------------- #
+
+def _review_or_status(main, job_id: str):
+    try:
+        return main.review(job_id)
+    except main.HTTPException as refused:
+        return refused.status_code
+
+
+def test_review_serves_the_readers_bar_map():
+    """After a reader job, /review gives one bar per <measure> of the file
+    /download serves, each with its PDF page and a box on it; the map is
+    kept with the job, out of /status."""
+    import xml.etree.ElementTree as ET
+
+    main = server()
+    result, status = quiet(run_job, "Adele - Drum Set", _SCRATCH / "review-drum",
+                           chosen="drum")
+    assert status["status"] == "completed", status.get("error")
+    review = main.review("review-drum")
+    measures = ET.parse(result).getroot().find("part").findall("measure")
+    assert review["schema_version"] == 1 and review["kind"] == "drum"
+    assert review["engine"] == "drum reader"
+    assert review["checks"] == [] and review["flags"] == []
+    assert [b["index"] for b in review["bars"]] == list(range(len(measures)))
+    assert all(b["page"] in (1, 2, 3) and len(b["box"]) == 4 for b in review["bars"])
+    assert all(0 <= b["box"][0] and b["box"][0] + b["box"][2] <= 1 for b in review["bars"])
+    assert "review" not in main.status("review-drum")
+
+
+def test_review_is_404_without_a_trustworthy_map():
+    """Unknown job, a job not finished, a reader that wrote no map, and one
+    whose map does not have one entry per measure: all 404, never a
+    shifted map."""
+    main = server()
+    assert _review_or_status(main, "no-such-job") == 404
+    with main.jobs_lock:
+        main.jobs["review-pending"] = {"id": "review-pending", "status": "pending"}
+    assert _review_or_status(main, "review-pending") == 404
+    one_bar = ('<score-partwise><part-list><score-part id="P1"/></part-list>'
+               '<part id="P1"><measure number="1"/><measure number="2"/></part></score-partwise>')
+    for name, entries in (("review-none", None), ("review-short", [{
+            "sheet": 0, "system": 0, "x0": 100, "x1": 400, "y_top": 300,
+            "y_bottom": 380, "interline": 20}])):
+        writes_map = "" if entries is None else (
+            f"Path(sys.argv[2]).with_suffix('.measures.json').write_text({json.dumps(entries)!r})")
+        entry = fake_entry(_SCRATCH / f"fake-{name}",
+                           {"ok": True, "kind": "drum", "confidence": 0.95, "evidence": "e"},
+                           f"""\
+                           Path(sys.argv[2]).write_text({one_bar!r})
+                           {writes_map}
+                           print(json.dumps({{"ok": True, "kind": "drum", "reader": "fake",
+                                             "measures": 2}}))
+                           """)
+        _, status = with_entry(entry, lambda: quiet(run_job, "Adele - Drum Set",
+                                                    _SCRATCH / name))
+        assert status["status"] == "completed" and status["engine"] == "drum reader", status
+        assert _review_or_status(main, name) == 404, name
+
+
+# --------------------------------------------------------------------------- #
 # One copy of every module
 # --------------------------------------------------------------------------- #
 
