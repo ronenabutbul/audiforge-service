@@ -26,6 +26,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
@@ -193,6 +194,21 @@ def test_melodic_part_takes_the_melodic_path():
     assert status["engine"] in ("homr", "fusion", "audiveris"), status["engine"]
     assert status["homr_calls"] > 0
     assert result.name == "result.musicxml"
+    # The melodic result has more measures than the page has bars (bars
+    # put back, rests counted apart): /review still serves one bar per
+    # measure, and a measure with no printed bar of its own has no box.
+    main = server()
+    with main.jobs_lock:
+        main.jobs["melodic-review"] = dict(status, id="melodic-review")
+    review = main.review("melodic-review")
+    measures = ET.parse(result).getroot().find("part").findall("measure")
+    bars = review["bars"]
+    assert [b["index"] for b in bars] == list(range(len(measures)))
+    boxed = [b for b in bars if b["box"]]
+    assert len(boxed) >= 0.6 * len(bars), (len(boxed), len(bars))
+    assert all(b["page"] is None and b["system"] is None for b in bars if not b["box"])
+    places = [(b["page"], b["system"]) for b in boxed]
+    assert places == sorted(places)
 
 
 def test_reader_crash_falls_back_to_the_melodic_path():

@@ -226,11 +226,12 @@ def _review_data(job_id: str, job_dir: Path, result_path: Path,
     there is none to trust (see app/review_map.py).
 
     A reader writes its own map beside its result (`.measures.json`). On
-    the melodic path the printed bars are read off the project, a
-    multirest standing for its count of measures, and the map is kept
-    only when it lines up with the finished file: that path merges pages,
-    puts back and fills bars, and a bar shifted by one would light the
-    wrong bar on the page. A booklet of several tunes gets none for now."""
+    the melodic path the printed bars are read off the project and each
+    measure of the finished file is aligned to them by its notes
+    (`review_map.melodic`): that path merges pages, puts back and fills
+    bars, so a measure that cannot be pinned to its printed bar gets no
+    box rather than its neighbour's. A booklet of several tunes gets none
+    for now."""
     with jobs_lock:
         job = dict(jobs[job_id])
     omr = pipeline.project_file(job_dir)
@@ -245,8 +246,9 @@ def _review_data(job_id: str, job_dir: Path, result_path: Path,
         if (job.get("tunes") or 1) > 1:
             return None
         from app import fix_hbars, structure_marks
-        entries = review_map.expand_printed(
-            structure_marks.page_measure_map(omr, fix_hbars.detect_hbars(omr)))
+        printed = structure_marks.page_measure_map(omr, fix_hbars.detect_hbars(omr))
+        return review_map.melodic(printed, omr, result_path,
+                                  kind=job.get("kind"), engine=job.get("engine"))
     return review_map.build(entries, review_map.sheets(omr), result_path,
                             kind=job.get("kind"), engine=job.get("engine"))
 
