@@ -86,7 +86,8 @@ def detect(work: Path) -> dict:
     return s
 
 
-def convert_any(work: Path, out: Path, kind: str | None = None) -> dict:
+def convert_any(work: Path, out: Path, kind: str | None = None,
+                drum_parts: str = "", pitched_parts: str = "") -> dict:
     t0 = time.time()
     work, out = Path(work), Path(out)
     s: dict = {"work": str(work), "output": str(out), "ok": False, "exit": 1}
@@ -127,7 +128,9 @@ def convert_any(work: Path, out: Path, kind: str | None = None) -> dict:
                 "drum": ("drum_grid.py --ink", ["drum_grid.py", str(work if work.is_dir() else omr.parent),
                                                 str(out), "--ink"]),
                 "chord": ("chord_chart.py", ["chord_chart.py", str(omr), str(out)]),
-                "score": ("partitura.py", ["partitura.py", str(omr.parent), str(out)]),
+                "score": ("partitura.py", ["partitura.py", str(omr.parent), str(out)]
+                          + (["--drum-parts", drum_parts] if drum_parts else [])
+                          + (["--pitched-parts", pitched_parts] if pitched_parts else [])),
             }[kind]
             s["reader"] = reader
             code, output_text = run_reader(argv)
@@ -136,6 +139,9 @@ def convert_any(work: Path, out: Path, kind: str | None = None) -> dict:
                 s["last_lines"] = output_text.strip().splitlines()[-12:]
                 return s
         s["warnings"] = warnings_of(output_text)
+        parts_line = next((l for l in output_text.splitlines() if l.startswith("PARTS ")), None)
+        if parts_line:
+            s["parts"] = json.loads(parts_line[len("PARTS "):])
         s["measures"] = count_measures(out) if out.exists() else None
         if s["measures"] is None:
             s["error"] = "reader produced no readable MusicXML"
@@ -158,6 +164,18 @@ def main() -> int:
         del args[i:i + 2]
         if kind not in ("chord", "drum", "melodic", "score"):
             sys.exit(f"unknown kind {kind!r}")
+    drum_parts = pitched_parts = ""
+    for flag in ("--drum-parts", "--pitched-parts"):
+        if flag in args:
+            i = args.index(flag)
+            value = args[i + 1]
+            del args[i:i + 2]
+            if not all(n.strip().isdigit() for n in value.split(",")):
+                sys.exit(f"{flag} takes part numbers like 4 or 4,5, not {value!r}")
+            if flag == "--drum-parts":
+                drum_parts = value
+            else:
+                pitched_parts = value
     as_json = "--json" in args
     args = [a for a in args if a != "--json"]
     if "--detect" in args:
@@ -172,7 +190,7 @@ def main() -> int:
         return s["exit"]
     if len(args) != 2:
         sys.exit(__doc__)
-    s = convert_any(Path(args[0]), Path(args[1]), kind)
+    s = convert_any(Path(args[0]), Path(args[1]), kind, drum_parts, pitched_parts)
     if as_json:
         print(json.dumps(s, ensure_ascii=False, indent=2))
     else:

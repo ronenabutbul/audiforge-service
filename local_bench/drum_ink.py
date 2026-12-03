@@ -2648,6 +2648,29 @@ def _box_readings(page, x: int, y: int, il: float) -> dict[str, int]:
     return {t: v for t, v in votes.items() if len(t) <= 3 and not t.startswith("0")}
 
 
+def _page_words():
+    """`app/page_words.py`, loaded as the bare module `page_words`, the
+    way this reader loads every other app/ module. Its imports name
+    `app.chord_names` and `app.fix_hbars`; those are rewritten to the bare
+    names before the source runs. Importing `app.page_words` instead puts
+    an `app` package in this process, and every app/ module's
+    `try: from app.X` then succeeds and loads a second copy of fix_hbars,
+    chord_names and postprocess beside the reader's own: a switch the
+    reader sets on its copy (`fix_hbars.VOLTA_HOOK_BARLINES`) would not
+    reach the second one."""
+    import re
+    import types
+    if "page_words" in sys.modules:
+        return sys.modules["page_words"]
+    path = BENCH_DIR.parent / "app" / "page_words.py"
+    source = re.sub(r"\bfrom app\.(\w+) import", r"from \1 import", path.read_text())
+    module = types.ModuleType("page_words")
+    module.__file__ = str(path)
+    sys.modules["page_words"] = module
+    exec(compile(source, str(path), "exec"), module.__dict__)
+    return module
+
+
 def settle_boxed_numbers(omr: Path, marks: list[tuple[int, int, int, str]]
                          ) -> list[tuple[int, int, int, str]]:
     """Boxed bar numbers made to agree with the page's own order. A
@@ -2661,10 +2684,7 @@ def settle_boxed_numbers(omr: Path, marks: list[tuple[int, int, int, str]]
     step, come back unchanged."""
     import io
     from PIL import Image
-    root_dir = str(Path(__file__).resolve().parent.parent)
-    if root_dir not in sys.path:
-        sys.path.append(root_dir)     # page_words imports through `app.`
-    from app.page_words import boxed_numbers as plain_boxes
+    plain_boxes = _page_words().boxed_numbers
     marks = list(marks)
     items = []          # [mark index, bar ordinal, {reading: votes}]
     ordinal = 0

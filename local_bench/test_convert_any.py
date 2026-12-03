@@ -75,8 +75,29 @@ def test_drum_staff_without_engine_clef() -> None:
             assert "percussion clef in the ink in 16 of 16" in parts[3].why, parts[3].why
 
 
+def test_parts_named_at_upload_overrule_the_page() -> None:
+    """The person who uploaded a score says which parts are drums and which
+    are not, by the numbers the parts list gives them. That overrules every
+    sign on the page. A part on two staves or a one-line staff keeps its
+    kind, and a number past the last part is ignored."""
+    import partitura
+    piece = BENCH / "results" / "convert" / "Heal the World - Conductor"
+    omrs = sorted(piece.glob("*.omr"))
+    if not omrs:
+        print(f"SKIP {piece.name}")
+        return
+    systems, pages = partitura.read_layout(omrs[0])
+    kinds = [p.kind for p in partitura.number_staves(systems, pages, {4: "pitched", 3: "drums", 9: "drums"})]
+    assert kinds == ["pitched", "pitched", "drums", "pitched"], kinds
+    parts = partitura.number_staves(systems, pages, {3: "drums"})
+    assert parts[2].why == "chosen at upload", parts[2].why
+    assert partitura.forced_kinds(["x", "--drum-parts", "4,5", "--pitched-parts", "2"]) \
+        == {2: "pitched", 4: "drums", 5: "drums"}
+
+
 if __name__ == "__main__":
     test_routing()
     test_boxed_numbers_on_a_rough_scan()
     test_drum_staff_without_engine_clef()
+    test_parts_named_at_upload_overrule_the_page()
     print("ok")

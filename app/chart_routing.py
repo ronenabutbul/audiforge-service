@@ -112,13 +112,20 @@ def wants_reader(decision: dict) -> bool:
             and float(decision.get("confidence") or 0) >= LOW_CONFIDENCE)
 
 
-def run_reader(work: Path, out: Path, kind: str) -> dict:
+def run_reader(work: Path, out: Path, kind: str,
+               drum_parts: str = "", pitched_parts: str = "") -> dict:
     """Run the reader for `kind` on the project under `work`, writing
     `out`. The summary convert_any prints, with `ok` False and an `error`
-    when the reader crashed, timed out or wrote nothing readable."""
+    when the reader crashed, timed out or wrote nothing readable.
+    `drum_parts` / `pitched_parts` ("4" or "4,5") are score parts the
+    person uploading said are drums or not; only the score reader uses them."""
     started = time.monotonic()
-    summary, detail = _run([str(work), str(out), "--kind", kind],
-                           READER_TIMEOUT_SECONDS)
+    argv = [str(work), str(out), "--kind", kind]
+    if kind == "score" and drum_parts:
+        argv += ["--drum-parts", drum_parts]
+    if kind == "score" and pitched_parts:
+        argv += ["--pitched-parts", pitched_parts]
+    summary, detail = _run(argv, READER_TIMEOUT_SECONDS)
     if summary is None:
         summary = {"ok": False, "error": detail}
     summary.setdefault("seconds", round(time.monotonic() - started, 1))
@@ -128,7 +135,8 @@ def run_reader(work: Path, out: Path, kind: str) -> dict:
 
 
 def route(work: Path, out: Path, say: Callable[[str], None] = print,
-          chosen: str | None = None) -> dict:
+          chosen: str | None = None, drum_parts: str = "",
+          pitched_parts: str = "") -> dict:
     """Decide the kind and, when a reader should take it, run that reader.
 
     `chosen` is the kind the person uploading named (drum, chord, score or
@@ -138,8 +146,9 @@ def route(work: Path, out: Path, say: Callable[[str], None] = print,
 
     Returns what the job status reports: `kind`, `kind_confidence`,
     `kind_evidence`, `reader` (None for the melodic path), `reader_seconds`,
-    `reader_warnings`, and `reader_fallback` - why a reader kind went to the
-    melodic path after all. `ok` is True only when `out` holds the
+    `reader_warnings`, `parts` (a score's parts: number, name, kind,
+    staves and why a staff was read as drums), and `reader_fallback` - why
+    a reader kind went to the melodic path after all. `ok` is True only when `out` holds the
     reader's result; otherwise the caller runs the melodic path."""
     report: dict = {"ok": False, "kind": None, "kind_confidence": None,
                     "kind_evidence": None, "reader": None}
@@ -171,10 +180,11 @@ def route(work: Path, out: Path, say: Callable[[str], None] = print,
             f"({report['kind_confidence']} < {LOW_CONFIDENCE}); melodic path")
         say(report["reader_fallback"])
         return report
-    summary = run_reader(work, out, report["kind"])
+    summary = run_reader(work, out, report["kind"], drum_parts, pitched_parts)
     report.update(reader=summary.get("reader"),
                   reader_seconds=summary.get("seconds"),
                   reader_warnings=summary.get("warnings", []),
+                  parts=summary.get("parts"),
                   measures=summary.get("measures"))
     if summary.get("ok"):
         report["ok"] = True

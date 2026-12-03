@@ -67,7 +67,8 @@ def folder_of(piece: str) -> Path:
 
 def run_job(piece: str, job_dir: Path, title: str | None = None,
             routing: bool = True, homr: Path | None = None,
-            chosen: str | None = None) -> tuple[Path | None, dict]:
+            chosen: str | None = None, drum_parts: str = "",
+            pitched_parts: str = "") -> tuple[Path | None, dict]:
     """`_process_job` on a cached piece, laid out as the server lays out a
     job: the rendered pages in the job folder, Audiveris' export beside
     them and its project in `audiveris-work/` (where `audiveris_local`
@@ -117,7 +118,8 @@ def run_job(piece: str, job_dir: Path, title: str | None = None,
     with main.jobs_lock:
         main.jobs[job_id] = {"id": job_id, "status": "pending",
                              "piece_title": title or src.name,
-                             "chosen_kind": chosen}
+                             "chosen_kind": chosen, "drum_parts": drum_parts,
+                             "pitched_parts": pitched_parts}
     with replay._swapped(swaps):
         main._process_job(job_id, job_dir / "input.pdf")
     status = dict(main.jobs[job_id])
@@ -313,6 +315,63 @@ def test_upload_takes_only_a_known_kind():
             reply = asyncio.run(main.upload(Upload(), sent))
             assert main.jobs[reply["id"]]["chosen_kind"] == kept, (sent, kept)
     assert len(queued) == 5
+
+
+def test_score_parts_named_at_upload_reach_the_score_reader():
+    """A score lists its parts once converted; the person names a part
+    read wrong when converting again. The numbers go to the score reader's
+    command line, and the parts list comes back in the status. Another
+    kind's reader is never handed them."""
+    entry = fake_entry(
+        _SCRATCH / "fake-parts",
+        {"ok": True, "kind": "score", "confidence": 1.0, "evidence": "e"},
+        """
+        out = Path(sys.argv[2]); out.write_text("<score-partwise/>")
+        (Path(__file__).parent / "argv").write_text(json.dumps(sys.argv))
+        print(json.dumps({"ok": True, "reader": "partitura.py", "measures": 1,
+                          "parts": [{"number": 1, "name": "Drumset", "kind": "drums"}]}))
+        """)
+    _, status = with_entry(entry, lambda: quiet(
+        run_job, "Adele - Drum Set", _SCRATCH / "parts", chosen="score",
+        drum_parts="3", pitched_parts="4,5"))
+    argv = json.loads((entry.parent / "argv").read_text())
+    assert argv[argv.index("--drum-parts") + 1] == "3", argv
+    assert argv[argv.index("--pitched-parts") + 1] == "4,5", argv
+    assert status["parts"] == [{"number": 1, "name": "Drumset", "kind": "drums"}], status
+    # a drum chart's reader does not take part numbers
+    _, status = with_entry(entry, lambda: quiet(
+        run_job, "Adele - Drum Set", _SCRATCH / "parts-drum", chosen="drum",
+        drum_parts="3"))
+    argv = json.loads((entry.parent / "argv").read_text())
+    assert "--drum-parts" not in argv, argv
+
+
+def test_upload_takes_only_part_numbers():
+    import asyncio
+
+    main = server()
+
+    class Upload:
+        filename = "a.pdf"
+
+        async def read(self):
+            return b"%PDF-1.4\n"
+
+    queued = []
+    with replay._swapped([(main.job_queue, "put", queued.append)]):
+        for drums, pitched in (("drums", ""), ("0", ""), ("4;5", ""), ("4", "4")):
+            try:
+                asyncio.run(main.upload(Upload(), "score", drums, pitched))
+                raise AssertionError(f"accepted {drums!r} / {pitched!r}")
+            except main.HTTPException as refused:
+                assert refused.status_code == 400
+        reply = asyncio.run(main.upload(Upload(), "score", " 4, 5 ", "2"))
+        job = main.jobs[reply["id"]]
+        assert (job["drum_parts"], job["pitched_parts"]) == ("4,5", "2"), job
+        reply = asyncio.run(main.upload(Upload(), "score", None, None))
+        job = main.jobs[reply["id"]]
+        assert (job["drum_parts"], job["pitched_parts"]) == ("", ""), job
+    assert len(queued) == 2
 
 
 def test_routing_switched_off_is_todays_path():

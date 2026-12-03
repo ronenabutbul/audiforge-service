@@ -231,6 +231,8 @@ def _process_job(job_id: str, source: Path):
         with jobs_lock:
             piece_title = jobs[job_id].get("piece_title")
             chosen = jobs[job_id].get("chosen_kind")
+            drum_parts = jobs[job_id].get("drum_parts", "")
+            pitched_parts = jobs[job_id].get("pitched_parts", "")
 
         # Neither engine's failure is fatal on its own, but each is said
         # out loud: `engine_failures` in the status names the engine and
@@ -261,7 +263,7 @@ def _process_job(job_id: str, source: Path):
             routing = chart_routing.route(
                 job_dir, reader_out,
                 say=lambda line: logger.info("job %s: %s", job_id, line),
-                chosen=chosen)
+                chosen=chosen, drum_parts=drum_parts, pitched_parts=pitched_parts)
             ok = routing.pop("ok")
             _update_job(job_id, **routing)
             if ok:
@@ -390,9 +392,16 @@ def health():
 
 
 @app.post("/upload")
-async def upload(file: UploadFile = File(...), kind: str | None = Form(None)):
+async def upload(file: UploadFile = File(...), kind: str | None = Form(None),
+                 drum_parts: str | None = Form(None),
+                 pitched_parts: str | None = Form(None)):
     """`kind` is optional: drum, chord, score or melodic, named by the
-    person uploading. Without it the service decides from the page."""
+    person uploading. Without it the service decides from the page.
+
+    `drum_parts` / `pitched_parts` are optional too, for a score: part
+    numbers ("4" or "4,5", as the status's `parts` list numbers them) the
+    person says are drums, or are not. A score converted once lists its
+    parts; a part read wrong is named here when it is converted again."""
     suffix = Path(file.filename or "score.pdf").suffix.lower()
     if suffix not in {".pdf", ".png", ".jpg", ".jpeg"}:
         raise HTTPException(status_code=400, detail=f"Unsupported file type: {suffix}")
@@ -403,6 +412,19 @@ async def upload(file: UploadFile = File(...), kind: str | None = Form(None)):
         raise HTTPException(
             status_code=400,
             detail=f"Unknown kind {kind!r}; one of {', '.join(CHOSEN_KINDS)}")
+    named: dict[str, str] = {}
+    for field, value in (("drum_parts", drum_parts), ("pitched_parts", pitched_parts)):
+        numbers = [n.strip() for n in (value or "").split(",") if n.strip()]
+        if not all(n.isdigit() and int(n) >= 1 for n in numbers):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{field} takes part numbers from 1, like 4 or 4,5; not {value!r}")
+        named[field] = ",".join(numbers)
+    both = set(named["drum_parts"].split(",")) & set(named["pitched_parts"].split(",")) - {""}
+    if both:
+        raise HTTPException(
+            status_code=400,
+            detail=f"part {', '.join(sorted(both))} is in both drum_parts and pitched_parts")
 
     job_id = uuid.uuid4().hex[:12]
     job_dir = DATA_DIR / job_id
@@ -419,6 +441,8 @@ async def upload(file: UploadFile = File(...), kind: str | None = Form(None)):
             "error": None,
             "piece_title": piece_title,
             "chosen_kind": kind,
+            "drum_parts": named["drum_parts"],
+            "pitched_parts": named["pitched_parts"],
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 

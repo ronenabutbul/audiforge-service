@@ -23,6 +23,7 @@ Usage:
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import sys
@@ -38,9 +39,9 @@ import numpy as np
 BENCH_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BENCH_DIR))
 sys.path.insert(0, str(BENCH_DIR.parent / "app"))
-# the page text is read by tesseract (see refinish.py)
-os.environ.setdefault("TESSERACT_BIN", "/opt/homebrew/bin/tesseract")
-os.environ.setdefault("TESSDATA_DIR", str(BENCH_DIR / "tools" / "tessdata"))
+# the page text is read by tesseract; which one and its language data come
+# from TESSERACT_BIN / TESSDATA_DIR (the service image sets both), and every
+# module that runs it falls back to the bench's own when they are unset
 
 from drum_ink import _line_y, _runs, _sheets  # noqa: E402
 
@@ -655,7 +656,8 @@ def _carry_clefs(system: System, last: dict[int, str]) -> None:
         last[slot] = kind
 
 
-def number_staves(systems: list[System], pages: dict) -> list[Part]:
+def number_staves(systems: list[System], pages: dict,
+                  forced: dict[int, str] | None = None) -> list[Part]:
     """Give every staff its slot in the score and group the slots into
     parts. The first system that shows the most staves is the model; a
     later system that hides a staff is matched to it in order, by line
@@ -729,6 +731,19 @@ def number_staves(systems: list[System], pages: dict) -> list[Part]:
         parts.append(Part(name, group, kind))
         k = group[-1] + 1
     labels = _drum_staves(systems, pages, parts)
+    # The person who uploaded the score has looked at the result and said
+    # which parts are drums and which are not ({part number from 1: kind}).
+    # That overrules every sign on the page. A part on two staves (a piano)
+    # or a one-line staff keeps its kind: neither has one drum staff to read.
+    for number, kind in (forced or {}).items():
+        if not 1 <= number <= len(parts):
+            print(f"  part {number} named at upload: the score has {len(parts)} parts", flush=True)
+            continue
+        part = parts[number - 1]
+        if len(part.slots) != 1 or part.kind == "line" or part.kind == kind:
+            continue
+        part.kind = kind
+        part.why = "chosen at upload" if kind == "drums" else ""
     for n, p in enumerate(parts):
         if not p.name:
             p.name = _ocr_margin(model, model.staves[p.slots[0]], pages[model.name][0]) \
@@ -3291,12 +3306,12 @@ def attach_dynamics(dynamics: list[tuple], locator: "Locator",
     return sorted(out, key=lambda m: m[:4])
 
 
-def convert(work: Path, out: Path) -> dict:
+def convert(work: Path, out: Path, forced: dict[int, str] | None = None) -> dict:
     omr = next(work.glob("*.omr"))
     systems, pages = read_layout(omr)
     if not systems:
         raise NoSystems(no_systems_reason(omr))
-    parts = number_staves(systems, pages)
+    parts = number_staves(systems, pages, forced)
     meters, keys, clefs = read_signatures(systems, pages)
     locator = Locator(systems)
     n_measures = sum(len(s.bars) for s in systems)
@@ -3306,6 +3321,12 @@ def convert(work: Path, out: Path) -> dict:
     for p in parts:
         if p.why:
             print(f"  {p.name} read as drums: {p.why}", flush=True)
+    # one line convert_any passes on to the job status, so the result page
+    # can list the parts and the person can say which one was read wrong
+    print("PARTS " + json.dumps([{"number": n + 1, "name": p.name,
+                                  "kind": {"drums": "drums", "line": "drums"}.get(p.kind, "pitched"),
+                                  "staves": len(p.slots), "why": p.why}
+                                 for n, p in enumerate(parts)], ensure_ascii=False), flush=True)
     stats = {"measures": n_measures, "parts": [p.name for p in parts]}
 
     # percussion staves first: their strikes are the column grid of the bar
@@ -3658,7 +3679,6 @@ def convert(work: Path, out: Path) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     ET.indent(score)
     ET.ElementTree(score).write(out, encoding="UTF-8", xml_declaration=True)
-    import json
     mmap = measure_map(systems)
     out.with_suffix(".measures.json").write_text(json.dumps(mmap, indent=1))
     # repeats, voltas, segno and coda belong to app/structure_marks.py
@@ -3684,13 +3704,25 @@ def convert(work: Path, out: Path) -> dict:
     return stats
 
 
+def forced_kinds(argv: list[str]) -> dict[int, str]:
+    """{part number: "drums"|"pitched"} from `--drum-parts 4,5` and
+    `--pitched-parts 2`."""
+    out: dict[int, str] = {}
+    for flag, kind in (("--pitched-parts", "pitched"), ("--drum-parts", "drums")):
+        if flag in argv:
+            for n in argv[argv.index(flag) + 1].split(","):
+                if n.strip().isdigit():
+                    out[int(n)] = kind
+    return out
+
+
 def main():
     work = Path(sys.argv[1])
     if "--layout" in sys.argv:
         layout_debug(work, Path(sys.argv[sys.argv.index("--layout") + 1]))
         return
     try:
-        convert(work, Path(sys.argv[2]))
+        convert(work, Path(sys.argv[2]), forced_kinds(sys.argv))
     except NoSystems as e:
         print(f"cannot convert: {e}")
         sys.exit(3)
